@@ -1,5 +1,5 @@
 //! A server's start or stop under way, drawn where its buttons were: what
-//! it is doing, a bar, and the time. The Library's server card and the
+//! it is doing, a bar, and the time. The one-row header in an instance and the
 //! Servers page header use it; Hopper Server's web panel shows the same
 //! (`ui/src/Progress.svelte`).
 

@@ -433,7 +433,6 @@ impl Render for ScheduleTab {
             div().id("schedule-scroll").size_full().overflow_y_scrollbar().child(
                 v_flex()
                     .gap_6()
-                    .p_4()
                     .pb_6()
                     .when(here, |c| {
                         c.child(widgets::caption(

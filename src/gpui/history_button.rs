@@ -214,6 +214,14 @@ impl HistoryButton {
         }
     }
 
+    /// What a click does (a header without room for the button has it in ⋯).
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The dialog notes it seen as it reads the list.
+        self.count = 0;
+        cx.notify();
+        (self.on_open.clone())(window, cx);
+    }
+
     pub fn is_for(&self, root: &Path) -> bool {
         matches!(&self.source, Source::Folder(r) if r == root)
     }
@@ -228,7 +236,6 @@ impl Render for HistoryButton {
         let theme = cx.theme();
         let (count, pulse, primary) = (self.count, self.pulse, theme.primary);
         let tip = tooltip(count);
-        let on_open = self.on_open.clone();
         div()
             .id("history-button")
             .relative()
@@ -240,29 +247,12 @@ impl Render for HistoryButton {
                     .ghost()
                     .small()
                     .icon(IconName::RotateCcwClock)
-                    // Beside the word, the count follows it rather than
-                    // covering its last letter.
-                    .when(self.labeled, |b| {
-                        b.label("History").when(count > 0, |b| b.child(badge(count, theme, cx)))
-                    })
+                    .when(self.labeled, |b| b.label("History"))
+                    // The count follows the word, or the icon alone: laid
+                    // over the icon's corner it hid the icon.
+                    .when(count > 0, |b| b.child(badge(count, theme, cx)))
                     .tooltip(tip)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        // The dialog notes it seen as it reads the list.
-                        this.count = 0;
-                        cx.notify();
-                        on_open(window, cx);
-                    }))
-            })
-            .when(count > 0 && !self.labeled, |d| {
-                let rem: f32 = theme.font_size.into();
-                // The same badge as the Updates icon in the Mods rail, tucked
-                // into the button's top-right corner.
-                d.child(
-                    badge(count, theme, cx)
-                        .absolute()
-                        .top(px((rem * 0.0667).round()))
-                        .right(px((rem * -0.1333).round())),
-                )
+                    .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)))
             })
             // A ring that swells and fades with the turn.
             .when(pulse > 0, |d| {

@@ -1,5 +1,5 @@
 //! What every view says about a server: one word, one colour. The servers
-//! list, the server's header, the instance's server card and its tab's dot
+//! list, the server's header (on both pages) and the instance's tab's dot
 //! all ask [`look`], so they can't disagree. What Hopper learned about a
 //! server between the store's polls (a control's newer sample, an action on
 //! its way, its last start's crash) is kept here per server, not per page.
@@ -46,10 +46,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Up, as far as anyone can tell.
-    pub fn up(self) -> bool {
-        matches!(self, Kind::Running | Kind::Online)
-    }
 
     /// Something is under way.
     pub fn moving(self) -> bool {
@@ -305,11 +301,6 @@ pub fn pending(root: &Path, cx: &App) -> Option<PanelAction> {
     live(root, cx)?.pending.map(|p| p.action)
 }
 
-/// Changes when an action is sent to the server and when it goes up or
-/// down: a question asked before that no longer applies.
-pub fn turn(root: &Path, cx: &App) -> u64 {
-    live(root, cx).map_or(0, |l| l.turn)
-}
 
 /// A control's fresh sample.
 pub fn note_sample(root: &Path, stats: &PanelStats, cx: &mut App) {

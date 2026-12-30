@@ -1050,81 +1050,6 @@ pub fn stat_tile(value: impl Into<SharedString>, label: &str, cx: &App) -> Div {
         )
 }
 
-/// One vital of a running server on the Server tab's card ("Players",
-/// "TPS", "Ping"): a small muted label over the figure, on a quiet fill.
-/// Tiles in one row share its width equally; a long figure is cut, not
-/// pushed past its tile. `color` tints the figure (the TPS reading's
-/// color, darkened on light themes); `tip` says more on hover.
-pub fn vital_tile(
-    id: impl Into<ElementId>,
-    label: &'static str,
-    value: impl Into<SharedString>,
-    color: Option<Hsla>,
-    tip: impl Into<SharedString>,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.theme();
-    let tip: SharedString = tip.into();
-    let value: SharedString = value.into();
-    // Three equal tiles in a narrow side panel: a long figure ("100/100",
-    // "123 ms") steps down in size so it still fits, and the row keeps its
-    // height (same line height).
-    let size = if value.chars().count() >= 6 { rems(0.875) } else { rems(1.0625) };
-    v_flex()
-        .id(id)
-        .flex_1()
-        .min_w_0()
-        .gap_0p5()
-        .px_2()
-        .py_2()
-        .rounded(theme.radius)
-        .bg(theme.foreground.opacity(alpha::HOVER))
-        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(label))
-        .child(
-            div()
-                .text_size(size)
-                .line_height(rems(1.375))
-                .font_semibold()
-                .text_color(color.map_or(theme.foreground, crate::theme::ink))
-                .truncate()
-                .child(value),
-        )
-        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-}
-
-/// The same figures as [`vital_tile`]s, for a column too narrow for three
-/// side by side: one quiet block, a line each (the name on the left, the
-/// figure at the end).
-pub fn vital_lines(rows: Vec<(&'static str, String, Option<Hsla>, SharedString)>, cx: &App) -> Div {
-    let theme = cx.theme();
-    v_flex()
-        .w_full()
-        .gap_1()
-        .px_2()
-        .py_2()
-        .rounded(theme.radius)
-        .bg(theme.foreground.opacity(alpha::HOVER))
-        .children(rows.into_iter().map(|(label, value, color, tip)| {
-            h_flex()
-                .id(format!("vital-line-{label}"))
-                .w_full()
-                .min_w_0()
-                .gap_2()
-                .justify_between()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                .child(
-                    div()
-                        .min_w_0()
-                        .text_size(rems(0.875))
-                        .font_semibold()
-                        .text_color(color.map_or(theme.foreground, crate::theme::ink))
-                        .truncate()
-                        .child(value),
-                )
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-        }))
-}
-
 /// A hovered row, nav item or icon button: the theme's quiet list wash
 /// (about `foreground.opacity(alpha::HOVER)`). Use it inside `.hover(..)`.
 pub fn row_hover<E: Styled>(el: E, cx: &App) -> E {
@@ -1615,7 +1540,7 @@ fn rail_view(
     let theme = cx.theme();
     let (fg, muted, wash, primary) = (theme.foreground, theme.muted_foreground, theme.list_hover, theme.primary);
     let on_primary = theme.primary_foreground;
-    let rem: f32 = theme.font_size.into();
+
     let tint = primary.opacity(alpha::SELECTED);
     let track = fg.opacity(0.06);
     let n = items.len();
@@ -1652,14 +1577,11 @@ fn rail_view(
                     .when(!on && !disabled, |el| el.text_color(muted).hover(move |s| s.bg(wash).text_color(fg)))
                     .when(disabled, |el| el.text_color(muted).opacity(0.7))
                     .when(icon.is_some(), |el| {
-                        el.child(div().relative().child(Icon::new(icon.unwrap()).small()).when(badge && !on && count.is_some_and(|c| c > 0), |d| {
-                            // Anchored by its left edge so more digits grow to the
-                            // right; the button's right padding (below) makes room.
-                            d.child(count_badge(count.unwrap_or(0).to_string(), primary, on_primary, cx).absolute().top(px((RAIL_BADGE_TOP * rem).round())).left(px((RAIL_BADGE_LEFT * rem).round())))
-                        }))
-                    })
-                    .when(badge && !on && count.is_some_and(|c| c > 0), |el| {
-                        el.pr(px(7. + rail_badge_extra(count.unwrap_or(0), rem)))
+                        // Beside the icon, not over its corner: there it hid
+                        // the icon.
+                        el.child(Icon::new(icon.unwrap()).small()).when(badge && !on && count.is_some_and(|c| c > 0), |el| {
+                            el.child(count_badge(count.unwrap_or(0).to_string(), primary, on_primary, cx))
+                        })
                     })
                     .when(on, |el| {
                         // The label and count fade in when the option opens.
@@ -1786,18 +1708,6 @@ fn count_badge_width(n: usize, rem: f32) -> f32 {
     let m = badge_metrics(rem);
     let digits = n.max(1) as f32;
     (digits * m.digit + 2. * m.pad).round().max(m.h)
-}
-
-/// Where a rail badge starts, from its icon's left edge and top (in rems).
-const RAIL_BADGE_LEFT: f32 = 0.6;
-const RAIL_BADGE_TOP: f32 = -0.2;
-
-/// Extra right padding a rail button needs so its badge (starting 0.6 rem into
-/// the 1 rem icon) doesn't reach the next button.
-pub fn rail_badge_extra(count: usize, rem: f32) -> f32 {
-    // The badge is as wide as the count has digits, not as the count is big.
-    let digits = count.to_string().len();
-    (RAIL_BADGE_LEFT * rem + count_badge_width(digits, rem) - rem - rem * 0.4667).max(0.)
 }
 
 /// Buttons inside a clickable header that opens and closes its section
@@ -4279,7 +4189,7 @@ impl Anchored {
 
 #[cfg(test)]
 mod tests {
-    use super::{badge_metrics, count_badge_width, fit_dialog_width, fits_beside, for_me_tip, job_label, rail_badge_extra};
+    use super::{badge_metrics, count_badge_width, fit_dialog_width, fits_beside, for_me_tip, job_label};
     use gpui_kit::px;
 
     #[test]
@@ -4334,17 +4244,10 @@ mod tests {
     }
 
     #[test]
-    fn rail_badge_makes_room_as_digits_grow() {
+    fn a_badge_widens_with_its_digits() {
         for rem in [15., 18.75, 30.] {
-            // One digit fits in the button's own padding; more push it wider.
-            assert!(rail_badge_extra(1, rem) <= 0.1 * rem);
-            assert!(rail_badge_extra(99, rem) < rail_badge_extra(175, rem));
-            assert!(rail_badge_extra(175, rem) > 0.);
-            assert!(rail_badge_extra(12345, rem) > rail_badge_extra(1234, rem));
-            // 16 updates is a 2-digit badge: same room as 99, not 16 digits' worth.
-            assert_eq!(rail_badge_extra(16, rem), rail_badge_extra(99, rem));
-            assert!(rail_badge_extra(16, rem) < 1.5 * rem);
             assert!(count_badge_width(1, rem) >= badge_metrics(rem).h);
+            assert!(count_badge_width(2, rem) < count_badge_width(3, rem));
         }
     }
 

@@ -1,7 +1,10 @@
 //! A pack compared with its rig server: what differs, and pushing, pulling
-//! or removing mods. Used by the Server sync page and an instance's Server tab.
+//! or removing mods: the Sync tab of a server's page (`servers.rs`), on the
+//! Servers page and inside an instance alike.
 
 use crate::widgets::Clickable as _;
+use crate::notice_slot::{Notice, Tier};
+use crate::server_control::MenuAction;
 use crate::drag_pick::{self, DragPick, PickDrag, PickState, Picks, Sweep};
 use crate::store::{Msg, Store};
 use crate::widgets;
@@ -20,7 +23,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::server_flow::{self, PackOn, Standing};
-use crate::server_state::Kind;
+
 use hopper::crashdetect::Crash as ServerCrash;
 use hopper::instances::Instance;
 use hopper::model::{DiffEntry, DiffStatus, ModInfo};
@@ -91,8 +94,6 @@ enum Section {
     Mods,
     Configs,
     History,
-    /// The server panel's console (only when a panel is set up).
-    Console,
 }
 
 /// Which rows the list shows: the filter above it.
@@ -128,17 +129,9 @@ impl Show {
     }
 }
 
-/// What the panel tells its page.
-pub enum SyncEvent {
-    /// The last start's crash was read again (the header's status dot).
-    Crash,
-    /// "See why" on the crash line: the server's Logs & crashes, on this
-    /// report (its path under the server folder).
-    SeeCrash(PathBuf, Option<String>),
-}
-
-impl EventEmitter<SyncEvent> for SyncPanel {}
-
+/// The page's least room in rem for the side column beside the list; under
+/// it the pairing is one row over the list ([`SyncPanel::header`]).
+const SIDE_MIN_ROOM: f32 = 46.0;
 /// The pairing row's levels for a narrow page (`widgets::Fit`): 1 "Server
 /// pack", 2 its icon only and a narrower pack picker.
 const HEAD_FIT_MAX: usize = 2;
@@ -146,8 +139,7 @@ const HEAD_FIT_MAX: usize = 2;
 /// The filter row's levels: 1 a narrower search, 2 the Sync button as its
 /// icon and count, 3 the show choices as one menu, 4 the narrowest search,
 /// 5 Side and Source as one Filters menu and a narrower show menu, 6 the
-/// search and the show menu at their least (an instance's Server tab
-/// beside its side column).
+/// search and the show menu at their least (beside the side column).
 const BAR_FIT_MAX: usize = 6;
 
 /// One ticked row of a push: its key, the word once it's done, its files.
@@ -301,7 +293,7 @@ impl Push {
 
 pub struct SyncPanel {
     store: Entity<Store>,
-    /// The side column's width (inside an instance), resizable.
+    /// The side column's width, resizable.
     side_panel: widgets::SidePanel,
     /// The pairing row and the filter row fitted to the room the page has
     /// (levels in [`HEAD_FIT_MAX`] and [`BAR_FIT_MAX`]).
@@ -310,15 +302,8 @@ pub struct SyncPanel {
     section: Section,
     configs: Entity<crate::configs::ConfigsPanel>,
     history: Entity<crate::configs::HistoryPanel>,
-    /// Start / stop / restart through the server's panel, beside the header.
+    /// The page's start / stop control: its header draws it.
     control: Entity<crate::server_control::ServerControl>,
-    /// Inside an instance, whose header already shows the pack.
-    in_instance: bool,
-    /// The Sync tab of a server's page, whose header already shows the
-    /// server and its start / stop.
-    in_server_page: bool,
-    /// The one-line crash notice (an instance's Server tab).
-    strip: Entity<crate::server_crash::CrashStrip>,
     server: Option<PathBuf>,
     diff: Option<Result<Vec<DiffEntry>, String>>,
     note: Option<Annotation>,
@@ -346,10 +331,7 @@ pub struct SyncPanel {
     /// The filter's pick; None picks Needs action when something does,
     /// else All.
     show: Option<Show>,
-    /// The server card asks before this Start or Restart.
-    /// The server's turn when it was asked (`server_state::turn`): once the
-    /// server started or stopped since, the question is about the past.
-    card_ask: Option<(PanelAction, u64)>,
+
     filters: Filters,
     search: Entity<InputState>,
     selected: HashSet<String>,
@@ -445,7 +427,12 @@ pub struct SyncPanel {
 }
 
 impl SyncPanel {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<Store>,
+        control: Entity<crate::server_control::ServerControl>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mods"));
         let mut subs = vec![
             cx.observe(&store, |this, _, cx| {
@@ -493,24 +480,13 @@ impl SyncPanel {
         ];
         let seen_rev = 0;
         let history = cx.new(|cx| crate::configs::HistoryPanel::new(window, cx));
-        let control =
-            cx.new(|cx| crate::server_control::ServerControl::new(store.clone(), window, cx));
+
         let configs = cx.new(|cx| {
             let mut c = crate::configs::ConfigsPanel::new(store.clone(), window, cx);
             c.set_control(control.clone(), cx);
             c
         });
         // The Configs tab shows how many files need syncing.
-        let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
-        subs.push(cx.observe(&strip, |_, _, cx| cx.notify()));
-        subs.push(cx.subscribe(&strip, |this, _, e: &crate::server_crash::StripEvent, cx| match e {
-            crate::server_crash::StripEvent::SeeWhy(rel) => {
-                if let Some(root) = this.server.clone() {
-                    cx.emit(SyncEvent::SeeCrash(root, rel.clone()));
-                }
-            }
-            crate::server_crash::StripEvent::Fixed => this.rescan(cx),
-        }));
         subs.push(cx.subscribe(&configs, |_, _, _: &crate::configs::NeedsChanged, cx| cx.notify()));
         subs.push(cx.subscribe(&history, |this, _, _: &crate::configs::HistoryApplied, cx| {
             this.files_changed(cx);
@@ -521,16 +497,9 @@ impl SyncPanel {
             this.check_restarted(cx);
             cx.notify()
         }));
-        subs.push(cx.subscribe_in(&control, window, |this, _, e: &crate::server_control::ControlEvent, window, cx| {
-            match e {
-                crate::server_control::ControlEvent::Console => this.open_console(cx),
-                crate::server_control::ControlEvent::Card(a) => this.card_pressed(*a, window, cx),
-                _ => {}
-            }
-        }));
         Self {
             store,
-            side_panel: widgets::SidePanel::new(widgets::PanelSpec::new("sync.side", 18., 15., 28.)),
+            side_panel: widgets::SidePanel::new(widgets::PanelSpec::new("sync.side", 18., 15., 28.).trailing()),
             head_fit: Default::default(),
             bar_fit: Default::default(),
             // `--section configs|history` for scripted runs.
@@ -546,9 +515,7 @@ impl SyncPanel {
             configs,
             history,
             control,
-            in_instance: false,
-            in_server_page: false,
-            strip,
+
             server: None,
             diff: None,
             note: None,
@@ -564,7 +531,6 @@ impl SyncPanel {
             nf_versions: None,
             nf_loading: false,
             show: None,
-            card_ask: None,
             filters: Filters::default(),
             search,
             selected: HashSet::new(),
@@ -610,15 +576,6 @@ impl SyncPanel {
             _task: None,
             _subscriptions: subs,
         }
-    }
-
-    pub fn set_in_instance(&mut self, on: bool) {
-        self.in_instance = on;
-    }
-
-    /// Shown as a server page's Sync tab.
-    pub fn set_in_server_page(&mut self, on: bool) {
-        self.in_server_page = on;
     }
 
     /// The instances to pair a server with: a picker that pairs on pick.
@@ -685,59 +642,6 @@ impl SyncPanel {
         self.server.as_deref()
     }
 
-    /// The start / stop control (the instance header's server state reads it).
-    pub fn control(&self) -> &Entity<crate::server_control::ServerControl> {
-        &self.control
-    }
-
-    /// Points the start / stop control at `root` without comparing, so the
-    /// header's menu can act before the tab is opened.
-    pub fn watch(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.control.update(cx, |c, cx| c.show(root, cx));
-    }
-
-    /// Reads the server's last crash again for its notice (instance picked).
-    pub fn refresh_crash(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        self.strip.update(cx, |s, cx| s.refresh(root, cx));
-    }
-
-    /// One poll of the server's state now (instance picked, window focused).
-    pub fn refresh_state(&mut self, cx: &mut Context<Self>) {
-        self.control.update(cx, |c, cx| c.refresh(cx));
-    }
-
-    /// The last start's crash of `root`, once this panel has compared it
-    /// (Some(None): no crash).
-    pub fn crash_of<'a>(&'a self, root: &Path, cx: &'a App) -> Option<Option<&'a ServerCrash>> {
-        // The notice's reading follows the server up and down.
-        if let Some(read) = self.strip.read(cx).crash_for(root) {
-            return Some(read);
-        }
-        (self.server.as_deref() == Some(root) && self.diff.is_some() && !self.checking_crash).then_some(self.crash.as_ref())
-    }
-
-    /// Why the server in `root` crashed, in one line: as sure as the card
-    /// once that is read ([`crash_reason`] until then).
-    pub fn crash_line(&self, root: &Path, c: &ServerCrash, cx: &App) -> String {
-        self.strip.read(cx).card_line(root, c).unwrap_or_else(|| crash_reason(c))
-    }
-
-    /// The server's console, when a panel is set up.
-    pub fn open_console(&mut self, cx: &mut Context<Self>) {
-        let section = if self.control.read(cx).configured(cx) { Section::Console } else { Section::Mods };
-        self.set_section(section, cx);
-    }
-
-    /// The tab went out of view: the console stops, and polls slow down to
-    /// the header dot's rate.
-    pub fn hidden(&mut self, cx: &mut Context<Self>) {
-        self.card_ask = None;
-        self.control.update(cx, |c, cx| {
-            c.set_console_open(false, cx);
-            c.set_active(false, cx);
-        });
-    }
-
     /// Tells Configs which mods the server won't run (client-only, or kept
     /// off for another reason), so their config files count as not needed.
     fn share_client_mods(&self, cx: &mut Context<Self>) {
@@ -758,8 +662,6 @@ impl SyncPanel {
             self.show = None;
         }
         self.section = section;
-        let open = section == Section::Console;
-        self.control.update(cx, |c, cx| c.set_console_open(open, cx));
         cx.notify();
     }
 
@@ -786,15 +688,7 @@ impl SyncPanel {
     pub fn show(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         let r2 = root.clone();
         self.configs.update(cx, |c, cx| c.show(r2.clone(), cx));
-        self.history.update(cx, |h, cx| h.show(r2.clone(), cx));
-        self.control.update(cx, |c, cx| {
-            c.show(r2, cx);
-            c.set_active(true, cx);
-        });
-        // Back on the tab with the console open: it polls again.
-        if self.section == Section::Console {
-            self.control.update(cx, |c, cx| c.set_console_open(true, cx));
-        }
+        self.history.update(cx, |h, cx| h.show(r2, cx));
         let moved = self.server.as_ref() != Some(&root);
         if moved {
             self.server = Some(root);
@@ -819,7 +713,6 @@ impl SyncPanel {
             (self.pack_on, self.left_out) = (None, false);
             self.server_nf = None;
             self.show = None;
-            self.card_ask = None;
             // The other server's task is its own; this one's shows.
             if self.push.as_ref().is_some_and(|p| p.job.is_some()) {
                 self.push = None;
@@ -1003,7 +896,7 @@ impl SyncPanel {
         }
     }
 
-    fn rescan(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn rescan(&mut self, cx: &mut Context<Self>) {
         self.rescan_held = false;
         self.rescan_pending = false;
         self._rescan_debounce = None;
@@ -1036,7 +929,7 @@ impl SyncPanel {
                 crate::server_state::note_crash(&root, crash.is_some(), cx);
                 this.crash = crash;
                 this.crash_configs = crash_configs;
-                cx.emit(SyncEvent::Crash);
+
                 this.scan_read_done();
                 cx.notify();
             })
@@ -1347,7 +1240,6 @@ impl SyncPanel {
         (self.pack_on, self.left_out) = (None, false);
         self.server_nf = None;
         self.show = None;
-        self.card_ask = None;
         if self.push.as_ref().is_some_and(|p| p.job.is_some()) {
             self.push = None;
         }
@@ -1356,15 +1248,6 @@ impl SyncPanel {
         self.seen_pack = self.pack_key(cx);
         self.seen_files = self.files_rev(cx);
         self.rescan(cx);
-    }
-
-    /// The paired server's crash notice (what stopped it, roll back, See
-    /// why), for the instance page's notice dock and its red chip next to the
-    /// run state pill. Empty when it didn't crash.
-    pub fn crash_notices(&mut self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
-        let up = server_online(self.store.read(cx), Some(self.control.read(cx)), root);
-        self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), up, cx));
-        self.strip.update(cx, |st, cx| st.notice(cx)).into_iter().collect()
     }
 
     /// The hero's sync chip for the pair: the instance's with its server
@@ -1460,46 +1343,55 @@ impl SyncPanel {
         (changed || store.live_sync(r).is_some()).then(|| control.configured(cx) && control.ready())
     }
 
-    fn restart_text(can: bool) -> &'static str {
-        if can {
-            "Restart the server to apply the changes."
-        } else {
-            "Restart the server in its panel to apply the changes."
+    /// Changes that wait for the server's restart, as one of its page's
+    /// notices.
+    pub fn restart_notice(&self, cx: &App) -> Option<Notice> {
+        let can = self.restart_due(cx)?;
+        let mut n = Notice::new("srv-restart", Tier::Choice, "Restart the server to apply the changes").icon(IconName::RotateCcw);
+        if !can {
+            return Some(n.subject("Hopper can't do it here: use the server's own panel"));
         }
+        let control = self.control.clone();
+        let busy = control.read(cx).busy(cx).is_some();
+        n = n.primary(move |fit| {
+            crate::notice_slot::main_button(Button::new("sync-restart").small(), fit)
+                .icon(IconName::RotateCcw)
+                .label("Restart")
+                .disabled(busy)
+                .on_click(move |_, window, cx| control.update(cx, |c, cx| c.request(PanelAction::Restart, window, cx)))
+        });
+        Some(n)
     }
 
-    /// The server page's Restart chip, in the words of [`Self::restart_bar`].
-    pub fn restart_chip(&self, cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
-        use crate::sync_chip::{Action, Chip, Section};
-        let can = self.restart_due(cx)?;
-        let busy = self.control.read(cx).busy(cx).is_some();
-        let mut actions = Vec::new();
-        if can {
-            let control = self.control.clone();
-            actions.push(Action {
-                label: "Restart".into(),
-                icon: Some(IconName::RotateCcw),
-                primary: true,
-                disabled: busy,
-                run: std::rc::Rc::new(move |window, cx| {
-                    control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx))
-                }),
-            });
+    /// The other way to start while the mods differ, for the Start button's
+    /// menu: the same mods first, or a whole update for a server on an older
+    /// version of the pack (it asks on its own screen). Mods only the server
+    /// has are removed by a sync, so then it asks first.
+    pub fn start_first(&self, cx: &mut Context<Self>) -> Option<MenuAction> {
+        let (_, inst) = self.pair_header(cx)?;
+        if self.syncing(cx) {
+            return None;
         }
-        Some(Chip {
-            id: "restart".into(),
-            look: hopper::syncchip::restart_look(true, "server"),
-            progress: None,
-            sections: vec![Section { title: "Changed while the server runs".into(), line: Self::restart_text(can).into(), progress: None, body: None, actions }],
-            auto_open: Vec::new(),
-            width: None,
-            on_click: None,
+        let behind = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref()) == Standing::Behind;
+        let whole = if matches!(self.diff, Some(Ok(_))) { self.whole(cx) } else { Vec::new() };
+        let removes = whole.contains(&Group::ServerOnly);
+        let label = start_first_label(whole.iter().any(|g| Show::Needs.has(*g)), removes, behind)?;
+        let view = cx.entity();
+        Some(MenuAction {
+            icon: IconName::ServerCog,
+            label: label.into(),
+            run: Rc::new(move |window, cx| {
+                view.update(cx, |this, cx| match this.pair(cx) {
+                    Some((server, inst)) if !behind && removes => {
+                        let counts = whole_counts(this.whole(cx).into_iter());
+                        confirm_sync_mods(&this.store, server, inst, None, Some(counts), true, window, cx)
+                    }
+                    Some((server, inst)) if !behind => start_update(&this.store, server, inst, true, cx),
+                    _ => this.confirm_update(window, cx),
+                })
+            }),
         })
     }
-
-    /// Syncing while the server runs is allowed (the default; settings
-    /// keep the player's choice).
-
     /// A sync just finished: if the server runs, it needs a restart.
     fn mark_live_sync(&self, cx: &mut Context<Self>) {
         if let Some(r) = self.server.clone()
@@ -1532,36 +1424,6 @@ impl SyncPanel {
                 cx.notify();
             });
         }
-    }
-
-    /// The reminder over the tab that stays until the server restarts or
-    /// stops, with the button for it.
-    fn restart_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let can = self.restart_due(cx)?;
-        let busy = self.control.read(cx).busy(cx).is_some();
-        let control = self.control.clone();
-        Some(
-            widgets::notice_bar(cx.theme().warning, IconName::RotateCcw, cx)
-                .id("sync-restart-bar")
-                .flex_none()
-                .items_center()
-                .flex_wrap()
-                .child(widgets::notice_text(Self::restart_text(can)))
-                .when(can, |r| {
-                    r.child(
-                        Button::new("sync-restart")
-                            .small()
-                            .primary()
-                            .icon(IconName::RotateCcw)
-                            .label("Restart")
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| {
-                                control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx))
-                            }),
-                    )
-                })
-                .into_any_element(),
-        )
     }
 
     /// Before a sync copies mods from GitHub and other links: with Mod
@@ -1883,7 +1745,8 @@ impl SyncPanel {
         let Some((server, inst)) = self.pair(cx) else {
             return;
         };
-        confirm_update_server(&self.store, server, inst, window, cx);
+        let counts = whole_counts(self.whole(cx).into_iter());
+        confirm_update_with(&self.store, server, inst, (!counts.is_empty()).then_some(counts), window, cx);
     }
 
     /// "Never sync" asks first: the picked mods go on the list that leaves
@@ -1937,7 +1800,7 @@ impl SyncPanel {
     }
 
     /// A sync that removes jars from the server says so first.
-    fn confirm_sync(&mut self, rows: Vec<PushRow>, n_push: usize, n_remove: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_sync(&mut self, rows: Vec<PushRow>, counts: String, n_push: usize, n_remove: usize, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
         let undo = if self.kept_in() == ".hopper-backups" {
             "Removed and replaced jars can be put back from History."
@@ -1958,7 +1821,7 @@ impl SyncPanel {
                 .description(if n_push == 0 {
                     undo.to_string()
                 } else {
-                    format!("{n_push} will be copied to the server and {n_remove} removed from it. {undo}")
+                    format!("On the server: {counts}. {undo}")
                 })
                 .confirm()
                 .ok_text(ok)
@@ -2209,110 +2072,10 @@ impl SyncPanel {
         }
     }
 
-    /// The server's latest TPS while it runs, when its panel reads it, and
-    /// how many players are on (while it runs and the panel knows its limit).
-    fn live_figures(&self, root: &Path, cx: &App) -> (Option<hopper::panel::Tps>, Option<(u32, u32)>) {
-        let Some(stats) = self.control.read(cx).stats_of(root).cloned().or_else(|| self.store.read(cx).panel_stats(root).cloned()) else {
-            return (None, None);
-        };
-        (stats.tps.filter(|_| stats.running && !stats.starting), stats.players_shown())
-    }
-
-    /// Start or Restart on the server's card: done at once, unless there is
-    /// something to say first (mods that differ, players who are on).
-    fn card_pressed(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = match action {
-            PanelAction::Start => self.whole(cx).iter().any(|g| Show::Needs.has(*g)),
-            _ => self.control.read(cx).question(action, cx).is_some(),
-        };
-        if ask {
-            self.card_ask = self.server.as_deref().map(|r| (action, crate::server_state::turn(r, cx)));
-            cx.notify();
-        } else {
-            self.control.update(cx, |c, cx| c.go(action, window, cx));
-        }
-    }
-
-    /// What the card shows in place of its buttons while it asks. None once
-    /// the question no longer applies (the server started, the mods match).
-    fn card_question(&self, online: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (action, turn) = self.card_ask?;
-        if crate::server_state::turn(self.server.as_deref()?, cx) != turn {
-            return None;
-        }
-        let whole = self.whole(cx);
-        let count = whole.iter().filter(|g| Show::Needs.has(**g)).count();
-        let remove = whole.iter().filter(|g| **g == Group::ServerOnly).count();
-        let starting = action == PanelAction::Start;
-        if (starting && (online || count == 0)) || (!starting && !online) {
-            return None;
-        }
-        let text = if starting {
-            format!("{} from this pack", if count == 1 { "1 mod differs".to_string() } else { format!("{count} mods differ") })
-        } else {
-            self.control.read(cx).question(action, cx)?
-        };
-        let behind = self
-            .pair_header(cx)
-            .is_some_and(|(_, inst)| server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref()) == Standing::Behind);
-        let theme = cx.theme();
-        let cancel = Button::new("card-cancel").small().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-            this.card_ask = None;
-            cx.notify();
-        }));
-        let go = move |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            Button::new(id).small().outline().label(label).on_click(cx.listener(move |this, _, window, cx| {
-                this.card_ask = None;
-                this.control.update(cx, |c, cx| c.go(action, window, cx));
-                cx.notify();
-            }))
-        };
-        let body = v_flex()
-            .gap_2()
-            .child(div().text_sm().font_semibold().text_color(theme.warning).child(text))
-            .when(starting && remove > 0 && !behind, |v| {
-                let n = if remove == 1 { "1 mod".to_string() } else { format!("{remove} mods") };
-                // Wraps: a caption would cut this off in the narrow card.
-                let line = format!("Syncing also removes {n} only the server has.");
-                v.child(div().text_xs().text_color(theme.muted_foreground).child(line))
-            });
-        let body = if starting {
-            body.child(
-                Button::new("card-sync-start")
-                    .small()
-                    .primary()
-                    .w_full()
-                    // An older server needs the whole update, which has its own screen.
-                    .label(if behind { "Update the server first…" } else { "Sync, then start" })
-                    .disabled(self.running)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.card_ask = None;
-                        match this.pair(cx) {
-                            Some((server, inst)) if !behind => start_update(&this.store, server, inst, true, cx),
-                            _ => this.confirm_update(window, cx),
-                        }
-                        cx.notify();
-                    })),
-            )
-            .child(h_flex().gap_2().child(go("card-start", "Start as is", cx)).child(div().flex_1()).child(cancel))
-        } else {
-            body.child(h_flex().gap_2().child(go("card-restart", "Restart now", cx)).child(div().flex_1()).child(cancel))
-        };
-        Some(body.into_any_element())
-    }
-
-    /// The Server tab's left column: the server with its state and
-    /// controls, the loader, and the pack's server pack.
+    /// The column beside the list: the pack the server is paired with, its
+    /// loader against the pack's, and the pack's server pack.
     fn sidebar(&self, server: &ServerInfo, inst: &Instance, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let controls = self
-            .control
-            .read(cx)
-            .configured(cx)
-            .then(|| self.control.update(cx, |c, cx| c.controls_compact(cx)));
         let online = self.online(cx);
-        let look = crate::server_state::look(self.store.read(cx), &server.root, cx);
-        let pill_color = look.color(cx);
-        let busy = self.control.read(cx).busy(cx).is_some();
         let view = cx.entity();
         let theme = cx.theme().clone();
         let card = || {
@@ -2324,74 +2087,17 @@ impl SyncPanel {
                 .border_color(theme.border)
                 .bg(theme.secondary.opacity(0.5))
         };
-
-        let question = (!busy).then(|| self.card_question(online, cx)).flatten();
-        // The server: its name and state, why its last start crashed, and
-        // its controls.
-        let crash = self.crash_of(&server.root, cx).unwrap_or(self.crash.as_ref());
-        let reason = crash.filter(|_| look.kind == Kind::Crashed).map(|c| self.crash_line(&server.root, c, cx));
-        let ping = self.store.read(cx).status(&server.root).and_then(|s| s.ms());
-        let (tps, players) = self.live_figures(&server.root, cx);
-        // While it runs: players, TPS and ping as three equal tiles, each
-        // only when known (a panel may report no players or TPS). Ping shows
-        // "—" beside others until the first answer.
-        let vitals = (look.kind.up() && (ping.is_some() || tps.is_some() || players.is_some())).then(|| {
-            // Narrower than the default column the three tiles can't hold
-            // "100/100" or "123 ms": the figures stack as lines instead.
-            let stacked = self.side_panel.layout(self.store.read(cx).settings(), window).width < 17.0;
-            let mut figs: Vec<(&'static str, String, Option<gpui::Hsla>, SharedString)> = Vec::new();
-            if let Some((on, max)) = players {
-                figs.push(("Players", format!("{on}/{max}"), None, "Players online".into()));
-            }
-            if let Some(t) = tps {
-                figs.push(("TPS", t.text(), Some(widgets::tps_color(&t, cx)), widgets::tps_tip(&t)));
-            }
-            figs.push((
-                "Ping",
-                ping.map_or_else(|| "—".to_string(), hopper::server::ping_text),
-                None,
-                "How long the server takes to answer".into(),
-            ));
-            if stacked {
-                widgets::vital_lines(figs, cx).into_any_element()
-            } else {
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .children(figs.into_iter().map(|(label, value, color, tip)| {
-                        widgets::vital_tile(format!("vital-{label}"), label, value, color, tip, cx)
-                    }))
-                    .into_any_element()
-            }
-        });
-        // Down and under Hopper's control: say what Start brings back.
-        let down_note = (look.kind == Kind::Stopped && controls.is_some() && self.control.read(cx).stats_of(&server.root).is_some())
-            // Wraps instead of clipping: at the narrowest column it takes two lines.
-            .then(|| div().text_xs().text_color(theme.muted_foreground).child("Start it to see players, TPS and ping."));
-        let server_card = card()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(widgets::status_dot(pill_color))
-                    // The name gives way first; the state pill keeps its words.
-                    .child(div().flex_1().min_w_0().font_semibold().truncate().child(server.name.clone()))
-                    // The last crash is still being read (it comes after the
-                    // list), or an action is under way: said in place, beside
-                    // the pill, so nothing moves.
-                    // An hourglass, not a spinner: an animation redraws the
-                    // whole Servers page every frame while it shows.
-                    .when(self.checking_crash || busy, |r| r.child(Icon::new(IconName::Hourglass).xsmall().text_color(cx.theme().muted_foreground)))
-                    .when(!look.label.is_empty(), |r| r.child(widgets::chip(pill_color).child(look.label.clone()))),
-            )
-            .children(vitals)
-            .children(down_note)
-            .when_some(reason, |c, r| c.child(div().text_xs().text_color(theme.danger).child(r)))
-            .map(|c| match question {
-                Some(q) => c.child(q),
-                None => c.children(controls),
-            });
-
+        let head = |icon: IconName, title: &'static str| {
+            h_flex()
+                .gap_2()
+                .text_sm()
+                .font_semibold()
+                .child(Icon::new(icon).small().text_color(theme.muted_foreground))
+                .child(title)
+        };
+        let pair_card = card()
+            .child(head(IconName::Link, "Paired pack"))
+            .child(self.pair_picker(&server.root, inst.name.clone(), Some(&inst.root), cx));
         // The loader: a fix when it differs from the pack, else a quiet line.
         let pack_nf = inst.loader.strip_prefix("neoforge-").map(str::to_string);
         let blocked = online || self.running;
@@ -2508,6 +2214,7 @@ impl SyncPanel {
         let standing = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref());
         let behind = standing == Standing::Behind;
         let pack_version = inst.pack.as_ref().map(|p| p.version.clone()).unwrap_or_default();
+        let no_server_pack = inst.pack.as_ref().is_some_and(|p| p.server_pack_file_id == 0);
         let version_line = marker.as_ref().map(|m| {
             let label = hopper::instance_ops::pack_version_label(&m.server_pack);
             let label = if label.is_empty() { m.server_pack.clone() } else { label };
@@ -2533,17 +2240,16 @@ impl SyncPanel {
                         })),
                 )
                 .child(match standing {
-                    Standing::Behind => widgets::caption(format!("The pack is on {pack_version}: the server is behind."), cx)
-                        .text_xs()
-                        .text_color(theme.warning),
-                    Standing::Ahead => widgets::caption(format!("The pack is on {pack_version}: the server is newer."), cx).text_xs(),
-                    Standing::Same => widgets::caption("The same version as the pack.", cx).text_xs(),
-                    Standing::Unknown => widgets::caption("Another pack than this one.", cx).text_xs(),
+                    Standing::Behind => widgets::fine_print(format!("The pack is on {pack_version}: the server is behind."), cx).text_color(theme.warning),
+                    Standing::Ahead => widgets::fine_print(format!("The pack is on {pack_version}: the server is newer."), cx),
+                    Standing::Same => widgets::fine_print("The same version as the pack.", cx),
+                    Standing::Unknown => widgets::fine_print("Another pack than this one.", cx),
                 })
         });
         // The update dialog closes on Update; the button follows the update.
         let pack_job = self.store.read(cx).pack_job(&server.root);
-        let pack_btn = cf_pack.then(|| {
+        // Behind, the notice over the list has the button for it.
+        let pack_btn = (cf_pack && (pack_job.is_some() || !behind)).then(|| {
             if let Some((doing, j)) = &pack_job {
                 let line = crate::library::pack_job_line(doing, j);
                 let b = Button::new("server-pack-update").small().w_full().icon(IconName::Package).label(line.clone());
@@ -2551,42 +2257,29 @@ impl SyncPanel {
             }
             let (server, inst) = (server.clone(), inst.clone());
             Button::new("server-pack-update")
-                .map(|b| if behind { b.primary() } else { b.outline() })
+                .outline()
                 .small()
                 .w_full()
                 .icon(IconName::Package)
-                .label(if behind && !pack_version.is_empty() {
-                    format!("Update to {pack_version}")
-                } else {
-                    "Update from server pack".to_string()
-                })
-                .tooltip("Uses the pack author's official server pack: its mods and config files. Shows what changes first, like a pack update.")
+                .label(pack_button(no_server_pack))
+                .tooltip(if online { "Stop the server first".into() } else { SharedString::from(pack_button_tip(no_server_pack)) })
                 .disabled(online || self.running)
                 .on_click(cx.listener(move |this, _, w, cx| {
-                    let open = if behind { crate::pack_update::open_behind } else { crate::pack_update::open_server };
-                    open(this.store.clone(), server.clone(), inst.clone(), w, cx)
+                    crate::pack_update::open_server(this.store.clone(), server.clone(), inst.clone(), w, cx)
                 }))
         });
         let pack_card = (pack_line.is_some() || pack_btn.is_some()).then(|| {
             card()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_sm()
-                        .font_semibold()
-                        .child(Icon::new(IconName::Package).small().text_color(theme.muted_foreground))
-                        .child("Server pack"),
-                )
+                .child(head(IconName::Package, "Server pack"))
                 .children(version_line)
                 // No record yet: Hopper writes one when it builds or updates
                 // the server from a server pack.
-                .when(marker.is_none() && cf_pack, |c| {
-                    c.child(widgets::caption("Version not known yet: shown once it's updated from a server pack here.", cx).text_xs())
+                .when(marker.is_none() && cf_pack && !no_server_pack, |c| {
+                    c.child(widgets::fine_print("Version not known yet: shown once it's updated from a server pack here.", cx))
                 })
-                .when_some(pack_line, |c, t| c.child(widgets::caption(t, cx).text_xs()))
+                .when_some(pack_line, |c, t| c.child(widgets::fine_print(t, cx)))
                 .children(pack_btn)
         });
-
         let border = theme.border;
         let content = v_flex()
             .id("sync-side")
@@ -2594,35 +2287,28 @@ impl SyncPanel {
             .gap_3()
             .p_4()
             .overflow_y_scroll()
-            .child(server_card)
+            .child(pair_card)
             .children(loader)
             .children(pack_card);
         widgets::side_panel("sync-side-resize", &self.side_panel, |p| &mut p.side_panel, &self.store, content, window, cx)
-            .border_r_1()
+            .border_l_1()
             .border_color(border)
             .into_any_element()
     }
 
     // ---- rendering -----------------------------------------------------
 
+    /// The side column's facts as one row, for a page too narrow for it.
     fn header(
         &self,
         server: &ServerInfo,
         inst: &Instance,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // Quick start / stop when a panel is set up; Servers sets one up.
-        let in_server_page = self.in_server_page;
         let lv = self.head_fit.level();
-        let controls = (!in_server_page && self.control.read(cx).configured(cx))
-            .then(|| self.control.update(cx, |c, cx| c.controls(cx)));
-        // The server's page has start / stop above: the pack is what to pick.
-        let repair = in_server_page.then(|| {
-            div()
-                .w(rems(if lv >= 2 { 10. } else { 14. }))
-                .child(self.pair_picker(&server.root, inst.name.clone(), Some(&inst.root), cx))
-        });
-        let in_instance = self.in_instance;
+        let repair = div()
+            .w(rems(if lv >= 2 { 10. } else { 14. }))
+            .child(self.pair_picker(&server.root, inst.name.clone(), Some(&inst.root), cx));
         let store = self.store.read(cx);
         let theme = cx.theme();
         let icon = inst
@@ -2668,33 +2354,18 @@ impl SyncPanel {
             .max_w(rems(30.))
             .min_w_0()
             .gap_2()
-            .text_lg()
-            .font_semibold()
-            .when(in_server_page, |r| {
-                r.child(div().text_sm().font_normal().text_color(theme.muted_foreground).child("Paired with"))
-                    .children(repair)
-            })
-            .when(!in_instance && !in_server_page, |r| {
-                r.child(div().truncate().child(inst.name.clone())).child(
-                    Icon::new(IconName::ArrowRight)
-                        .small()
-                        .text_color(theme.muted_foreground),
-                )
-            })
-            .when(in_instance, |r| {
-                r.child(Icon::new(IconName::Server).text_color(theme.muted_foreground))
-            })
-            .when(!in_server_page, |r| r.child(div().truncate().child(server.name.clone())));
+            .child(div().text_sm().text_color(theme.muted_foreground).child("Paired with"))
+            .child(repair);
+        let no_server_pack = inst.pack.as_ref().is_some_and(|p| p.server_pack_file_id == 0);
         let key = widgets::fit_key([inst.name.as_str(), server.name.as_str(), &chips.len().to_string()]);
         let row = h_flex()
                     .w_full()
                     .gap_3()
-                    .when(!in_instance, |r| r.child(widgets::thumb(icon.as_deref(), rems(if in_server_page { 2. } else { 2.5 }), cx)))
+                    .child(widgets::thumb(icon.as_deref(), rems(2.), cx))
                     .child(title)
                     // No width of its own: the chips take what's left and
                     // ellipsize, so they never make the row step down.
                     .child(h_flex().w_0().flex_1().min_w_0().gap_1p5().overflow_hidden().children(chips))
-                    .children(controls)
                     .when(
                         inst.pack
                             .as_ref()
@@ -2707,11 +2378,11 @@ impl SyncPanel {
                                     .small()
                                     .icon(IconName::Package)
                                     .map(|b| match lv {
-                                        0 => b.label("Update from server pack"),
-                                        1 => b.label("Server pack"),
+                                        0 => b.label(pack_button(no_server_pack)),
+                                        1 => b.label(if no_server_pack { "Pack" } else { "Server pack" }),
                                         _ => b,
                                     })
-                                    .tooltip("Uses the pack author's official server pack: its mods and config files. Shows what changes first, like a pack update.")
+                                    .tooltip(pack_button_tip(no_server_pack))
                                     .disabled(online || self.running)
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         crate::pack_update::open_server(
@@ -2724,16 +2395,6 @@ impl SyncPanel {
                                     })),
                             )
                         },
-                    )
-                    // Sync is the filter row's button, as on the instance's Server tab.
-                    .child(
-                        Button::new("rescan")
-                            .ghost()
-                            .small()
-                            .icon(IconName::RefreshCw)
-                            .tooltip("Compare again")
-                            .disabled(self.running || self.comparing)
-                            .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
                     );
         v_flex()
             .gap_2()
@@ -2984,8 +2645,8 @@ impl SyncPanel {
     }
 
     /// Search; the counts as one filter (Needs action · Kept off · In sync
-    /// · All); side and source as two small menus; and, in an instance, the
-    /// one filled button: Sync N to server.
+    /// · All); side and source as two small menus; and the one filled button:
+    /// Sync N to server.
     fn toolbar(&self, rem: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         const ENVS: [(EnvFilter, &str); 4] = [
             (EnvFilter::Any, "Any side"),
@@ -3056,7 +2717,9 @@ impl SyncPanel {
         // Mods can go while it runs (they load on its restart); a NeoForge
         // install can't: the running server holds its files.
         let held = self.online(cx) && nf_differs;
-        let sync = Some(()).map(|_| {
+        // Ticked rows have their own Sync under the list: two would leave the
+        // player to guess which one sends what.
+        let sync = (n_sel == 0 || self.syncing(cx)).then(|| {
             let label = match rigsync::sync_label(to_change - to_remove, to_remove) {
                 Some(_) if !nf_differs && to_off == to_change => format!("Turn off {to_off} on server"),
                 Some(_) if !nf_differs && to_on == to_change => format!("Turn on {to_on} on server"),
@@ -3083,8 +2746,7 @@ impl SyncPanel {
             button
                 // Narrow: the icon and how many; the tooltip still says what.
                 .label(if lv >= 2 { if to_change > 0 { to_change.to_string() } else { String::new() } } else { label })
-                // Picked rows have their own filled button below.
-                .map(|b| if to_change > 0 && n_sel == 0 { b.primary() } else { b.outline() })
+                .map(|b| if to_change > 0 { b.primary() } else { b.outline() })
                 .tooltip(if held {
                     SharedString::from("Stop the server first: it needs the pack's NeoForge, which can't be installed while it runs.")
                 } else {
@@ -3169,21 +2831,16 @@ impl SyncPanel {
                         })),
                 )
             })
-            // Beside the instance's Server tab the page has no header row to
-            // hold it (a pairing page's header has its own): the comparison's
-            // own refresh sits next to the button that applies it.
-            .when(self.in_instance, |r| {
-                r.child(
-                    Button::new("rescan")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .tooltip("Compare again")
-                        .loading(self.comparing)
-                        .disabled(self.running || self.comparing)
-                        .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
-                )
-            })
+            .child(
+                Button::new("rescan")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Compare again")
+                    .loading(self.comparing)
+                    .disabled(self.running || self.comparing)
+                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+            )
             .children(sync);
         // One line at any width: the row gives way step by step (see
         // BAR_FIT_MAX) instead of wrapping under itself.
@@ -3232,7 +2889,7 @@ impl SyncPanel {
         let n_off = count(Group::TurnOff, None) + count(Group::TurnOn, None);
         let n_push = n_add + n_update + n_off;
         let parts = action_line(picked.iter());
-        let todo = action_line(self.visible(cx).into_iter());
+
         let theme = cx.theme();
         let pushing = self.push.as_ref().map(Push::count);
         let text = if let Some((through, n)) = pushing {
@@ -3245,8 +2902,6 @@ impl SyncPanel {
             }
         } else if !parts.is_empty() {
             format!("{parts} on {}", server.name)
-        } else if !todo.is_empty() {
-            format!("{todo} · tick mods to choose")
         } else {
             "Nothing to sync.".to_string()
         };
@@ -3281,20 +2936,19 @@ impl SyncPanel {
                 )
             })
             .when(self.running && pushing.is_none(), |r| r.child(Icon::new(IconName::Hourglass).small().text_color(cx.theme().muted_foreground)))
-            .child(
+            // While a push runs with nothing ticked it only says how it goes.
+            .when(n_sel > 0, |r| r.child(
                 Button::new("blacklist")
                     .small()
                     .outline()
-                    .label(if n_sel > 0 { format!("Never sync ({n_sel})") } else { "Never sync".to_string() })
+                    .label(format!("Never sync ({n_sel})"))
                     .tooltip("Leave the selected mods out of syncing with every server and friend. Allow them again from the \"Never sync\" line under the list.")
-                    .disabled(n_sel == 0)
                     .on_click(cx.listener(|this, _, w, cx| this.confirm_hide(w, cx))),
             )
             .child(
                 Button::new("apply")
                     .small()
-                    // Filled only with rows ticked: else the filter row's Sync is the one.
-                    .map(|b| if n_sel > 0 { b.primary() } else { b.outline() })
+                    .primary()
                     .icon(if n_push == 0 && n_remove > 0 { IconName::Trash } else { IconName::Upload })
                     .label(if n_off > 0 && n_off == n_push && n_remove == 0 {
                         format!("Turn off {n_off} on server")
@@ -3307,13 +2961,13 @@ impl SyncPanel {
                         let rows = PushRow::of(&picked, &inst, &srv);
                         // Removing asks first; adding and updating are backed up.
                         if n_remove > 0 {
-                            this.confirm_sync(rows, n_push, n_remove, w, cx);
+                            this.confirm_sync(rows, counts_text(picked.iter().map(Group::of)), n_push, n_remove, w, cx);
                         } else {
                             this.selected.clear();
                             this.run_rows(rows, cx)
                         }
                     })),
-            )
+            ))
             .into_any_element()
     }
 
@@ -4351,26 +4005,19 @@ impl Render for SyncPanel {
             .into_any_element();
         };
         self.share_client_mods(cx);
-        let side = self.in_instance;
+        let room = self.room.unwrap_or_else(|| window.viewport_size().width / window.rem_size());
+        let side = room >= SIDE_MIN_ROOM;
         let header = (!side).then(|| self.header(&server, &inst, cx));
         let sidebar = side.then(|| self.sidebar(&server, &inst, window, cx));
         // The short answer lists what differs itself.
         let matched = self.section == Section::Mods && self.matched(cx);
         let drift = self.drift_banner(cx).filter(|_| !matched);
         let version = self.version_notice(cx);
-        let restart = self.restart_bar(cx);
         let drift_chip = self.drift_chip(cx).filter(|_| !matched);
-        // The console is a section where the panel is set up (in an
-        // instance; the Servers page has its own).
-        let console = side && self.control.read(cx).configured(cx);
-        if self.section == Section::Console && !console {
-            self.section = Section::Mods;
-        }
         let section_ix = match self.section {
             Section::Mods => 0,
             Section::Configs => 1,
             Section::History => 2,
-            Section::Console => 3,
         };
         // What each section has left to sync, like the instance tabs' counts.
         let count = |n: usize, cx: &App| {
@@ -4384,21 +4031,18 @@ impl Render for SyncPanel {
             .child(
                 Tab::new()
                     .prefix(Icon::new(IconName::Puzzle).small())
-                    .label("Mods")
+                    .label("Mods to sync")
                     .when_some(mods_n, |t, n| t.suffix(n)),
             )
             .child(
                 Tab::new()
                     .prefix(Icon::new(IconName::Settings).small())
-                    .label("Configs")
+                    .label("Configs to sync")
                     .when_some(cfg_n, |t, n| t.suffix(n)),
             )
             .child(Tab::new().prefix(Icon::new(IconName::Clock).small()).label("History"))
-            .when(console, |t| {
-                t.child(Tab::new().prefix(Icon::new(IconName::SquareTerminal).small()).label("Console"))
-            })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                let s = [Section::Mods, Section::Configs, Section::History, Section::Console][(*ix).min(3)];
+                let s = [Section::Mods, Section::Configs, Section::History][(*ix).min(2)];
                 this.set_section(s, cx);
             }));
         // The section tabs with "Also differs" folded to a chip at their end.
@@ -4408,18 +4052,17 @@ impl Render for SyncPanel {
             .child(div().flex_1().min_w_0().child(sections))
             .children(drift_chip);
         // The list's width: the work area less the side column and padding.
-        let room = self.room.unwrap_or_else(|| window.viewport_size().width / window.rem_size());
         let side_w = if side {
             self.side_panel.layout(self.store.read(cx).settings(), window).width
         } else {
             0.0
         };
-        self.fit = Fit::of(room - side_w - if side { 2.5 } else { 3.0 });
+        self.fit = Fit::of(room - side_w - 3.0);
         self.build_items(cx);
         let body: AnyElement = match (self.section, &self.diff) {
             (Section::Configs, _) => self.configs.clone().into_any_element(),
             (Section::History, _) => self.history.clone().into_any_element(),
-            (Section::Console, _) => self.control.update(cx, |c, cx| c.console_view(window, cx)),
+
             (Section::Mods, _) if matched => self.matched_view(&server, cx),
             (Section::Mods, d) => match d {
             None if let Some(note) = self.slow_note(cx) => note,
@@ -4450,9 +4093,9 @@ impl Render for SyncPanel {
                 let count = self.items.len();
                 let toolbar = self.toolbar(window.rem_size(), cx);
                 let columns = self.column_header(cx);
-                // Beside the sidebar, the apply bar shows once something is
-                // picked, or while a sync runs (its overall progress).
-                let footer = (!side || self.push.is_some() || !self.selected_rows(cx).is_empty()).then(|| self.footer(&server, cx));
+                // The apply bar shows once something is picked, or while a
+                // sync runs (its overall progress).
+                let footer = (self.push.is_some() || !self.selected_rows(cx).is_empty()).then(|| self.footer(&server, cx));
                 let slow = self.slow_note(cx);
                 let theme = cx.theme();
                 let result: Option<AnyElement> = self.result.as_ref().map(|r| match r {
@@ -4527,43 +4170,28 @@ impl Render for SyncPanel {
             }
             },
         };
-        if let Some(sidebar) = sidebar {
-            return h_flex()
-                .size_full()
-                .items_stretch()
-                .child(sidebar)
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .px_5()
-                        .pt_2()
-                        .pb_4()
-                        .gap_3()
-                        .child(sections)
-                        .children(restart)
-                        .children(version)
-                        .children(drift)
-                        .child(v_flex().flex_1().min_h_0().child(body)),
-                )
-                .into_any_element();
-        }
-        let pad = !self.in_server_page;
-        v_flex()
+        // It pads itself: the side column runs to the page's edge.
+        h_flex()
             .size_full()
-            .when(pad, |c| c.px_6().py_5())
-            .gap_3()
-            .children(header)
-            .child(sections)
-            .children(restart)
-            .children(version)
-            .children(drift)
-            .child(v_flex().flex_1().min_h_0().child(body))
+            .items_stretch()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px_6()
+                    .pb_4()
+                    .gap_3()
+                    .children(header)
+                    .child(sections)
+                    .children(version)
+                    .children(drift)
+                    .child(v_flex().flex_1().min_h_0().child(body)),
+            )
+            .children(sidebar)
             .into_any_element()
     }
 }
-
 /// Whether the server at `root` is up: its panel's state when the panel
 /// controls know it (the freshest, and it counts a server still starting),
 /// else the ping or the panel's polled stats. The status card and the
@@ -4704,6 +4332,60 @@ fn action_line<'a>(rows: impl Iterator<Item = &'a DiffEntry>) -> String {
         .join(" · ")
 }
 
+/// What a sync does to the server's mods, for the question before it:
+/// "3 mods added, 1 updated, 2 removed, 1 turned off". Empty: nothing.
+fn counts_text(groups: impl Iterator<Item = Group>) -> String {
+    let mut n = [0usize; 5];
+    for g in groups {
+        match g {
+            Group::Add | Group::KeptOff => n[0] += 1,
+            Group::Update => n[1] += 1,
+            Group::ServerOnly => n[2] += 1,
+            Group::TurnOff => n[3] += 1,
+            Group::TurnOn => n[4] += 1,
+            _ => {}
+        }
+    }
+    let words = ["added", "updated", "removed", "turned off", "turned on"];
+    let mut parts: Vec<String> = n.iter().zip(words).filter(|(n, _)| **n > 0).map(|(n, w)| format!("{n} {w}")).collect();
+    if let Some(first) = parts.first_mut() {
+        let (n, w) = first.split_once(' ').unwrap_or((first.as_str(), ""));
+        *first = format!("{n} {} {w}", if n == "1" { "mod" } else { "mods" });
+    }
+    parts.join(", ")
+}
+
+/// [`counts_text`] of a whole sync: a mod kept off the server stays off
+/// (only ticking its row sends it).
+fn whole_counts(groups: impl Iterator<Item = Group>) -> String {
+    counts_text(groups.filter(|g| Show::Needs.has(*g)))
+}
+
+/// The Start menu's entry while the server isn't in step with its pack.
+fn start_first_label(differs: bool, removes: bool, behind: bool) -> Option<&'static str> {
+    match (behind, differs) {
+        // An older server needs the whole update, not only its mods.
+        (true, _) => Some("Update the server first…"),
+        (false, true) if removes => Some("Sync, then start…"),
+        (false, true) => Some("Sync, then start"),
+        (false, false) => None,
+    }
+}
+
+/// The server pack button, named for where the files come from: a pack may
+/// have no server pack.
+fn pack_button(no_server_pack: bool) -> &'static str {
+    if no_server_pack { "Update from this pack" } else { "Update from server pack" }
+}
+
+fn pack_button_tip(no_server_pack: bool) -> &'static str {
+    if no_server_pack {
+        "Brings the pack's mods and config files to the server, leaving client-only mods out. Shows what changes first."
+    } else {
+        "Uses the pack author's official server pack: its mods and config files. Shows what changes first, like a pack update."
+    }
+}
+
 /// Servers whose pack version is being read for "Sync to server": a second
 /// click waits for the first one's dialog.
 static READING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
@@ -4713,9 +4395,15 @@ static READING: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::ne
 /// one on the same version gets the mods. Also offered where joining failed
 /// or is about to.
 pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: Instance, window: &mut Window, cx: &mut App) {
+    confirm_update_with(store, server, inst, None, window, cx)
+}
+
+/// [`confirm_update_server`] that also says how many mods it adds, updates
+/// and removes (`counts`, see [`counts_text`]), when they were compared.
+fn confirm_update_with(store: &Entity<Store>, server: ServerInfo, inst: Instance, counts: Option<String>, window: &mut Window, cx: &mut App) {
     // Over SFTP or FTP only mods and configs can be sent.
     if hopper::remotefs::mirror_of(&server.root).is_some() || inst.root == server.root {
-        return confirm_sync_mods(store, server, inst, None, window, cx);
+        return confirm_sync_mods(store, server, inst, None, counts, false, window, cx);
     }
     {
         let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
@@ -4737,7 +4425,7 @@ pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: In
                 ),
                 Ok(on) => match server_flow::standing(inst.pack.as_ref(), on.as_ref()) {
                     Standing::Behind => crate::pack_update::open_behind(store, server, inst, window, cx),
-                    s => confirm_sync_mods(&store, server, inst, Some(s), window, cx),
+                    s => confirm_sync_mods(&store, server, inst, Some(s), counts, false, window, cx),
                 },
             })
             .ok();
@@ -4746,7 +4434,16 @@ pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: In
 }
 
 /// Asks, then sends the mods: its NeoForge when it differs, then the mods.
-fn confirm_sync_mods(store: &Entity<Store>, server: ServerInfo, inst: Instance, standing: Option<Standing>, window: &mut Window, cx: &mut App) {
+fn confirm_sync_mods(
+    store: &Entity<Store>,
+    server: ServerInfo,
+    inst: Instance,
+    standing: Option<Standing>,
+    counts: Option<String>,
+    then_start: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let server_nf = hopper::server_update::server_neoforge(&server.root);
     let pack_nf = inst.loader.strip_prefix("neoforge-").map(str::to_string);
     let remote = server.remote.is_some();
@@ -4762,8 +4459,11 @@ fn confirm_sync_mods(store: &Entity<Store>, server: ServerInfo, inst: Instance, 
     let store = store.clone();
     let name = server.name.clone();
     let body = format!(
-        "This will {what} in {}: mods are turned on or off there to match this pack, and mods only the server has are removed. Replaced and removed files go to {}.",
+        "This will {what} in {}: {}. Replaced and removed files go to {}.",
         server.place(&store.read(cx).settings().hopper_panels),
+        counts.unwrap_or_else(|| {
+            "mods it lacks are added, older ones updated, mods are turned on or off to match this pack, and mods only the server has are removed".to_string()
+        }),
         if hopper::hopperd::is_remote_root(&server.root) { "Hopper Server's trash" } else { ".hopper-backups" },
     );
     let cf_pack = inst.pack.as_ref().is_some_and(|p| p.project_id != 0 && !hopper::modrinth::is_mr(p.project_id));
@@ -4773,7 +4473,8 @@ fn confirm_sync_mods(store: &Entity<Store>, server: ServerInfo, inst: Instance, 
             format!("\n\n{name} is on a newer version of the pack than you ({pack}), and its quests and settings stay on it. Update your own pack to match it instead.")
         }
         Some(Standing::Unknown) if cf_pack => {
-            format!("\n\nHopper doesn't know which version of the pack {name} is on. If your pack was updated since, use Update from server pack, which brings the quests, scripts and settings too.")
+            let button = pack_button(inst.pack.as_ref().is_some_and(|p| p.server_pack_file_id == 0));
+            format!("\n\nHopper doesn't know which version of the pack {name} is on. If your pack was updated since, use {button}, which brings the quests, scripts and settings too.")
         }
         _ => String::new(),
     };
@@ -4781,12 +4482,12 @@ fn confirm_sync_mods(store: &Entity<Store>, server: ServerInfo, inst: Instance, 
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (store, server, inst) = (store.clone(), server.clone(), inst.clone());
         alert
-            .title(format!("Sync {name} to this pack?"))
+            .title(if then_start { format!("Sync {name} to this pack, then start it?") } else { format!("Sync {name} to this pack?") })
             .description(body.clone())
             .confirm()
-            .ok_text("Sync to server")
+            .ok_text(if then_start { "Sync, then start" } else { "Sync to server" })
             .on_ok(move |_, _, cx| {
-                start_update(&store, server.clone(), inst.clone(), false, cx);
+                start_update(&store, server.clone(), inst.clone(), then_start, cx);
                 true
             })
     });
@@ -4951,3 +4652,36 @@ fn ask_sync_all(
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::{Group, counts_text, pack_button, start_first_label, whole_counts};
+
+    #[test]
+    fn a_sync_says_how_many_mods_it_changes() {
+        assert_eq!(counts_text([Group::Add, Group::Add, Group::Update, Group::ServerOnly, Group::TurnOff].into_iter()), "2 mods added, 1 updated, 1 removed, 1 turned off");
+        assert_eq!(counts_text([Group::ServerOnly].into_iter()), "1 mod removed");
+        assert_eq!(counts_text(std::iter::empty()), "");
+        // Client-only mods aren't sent by a whole sync, only when ticked.
+        let all = [Group::KeptOff, Group::ServerSide, Group::InSync, Group::Add];
+        assert_eq!(whole_counts(all.into_iter()), "1 mod added");
+        assert_eq!(counts_text([Group::KeptOff].into_iter()), "1 mod added");
+    }
+
+    #[test]
+    fn the_start_menu_offers_what_the_server_lacks() {
+        assert_eq!(start_first_label(false, false, false), None);
+        assert_eq!(start_first_label(true, false, false), Some("Sync, then start"));
+        // It would remove mods only the server has: it asks first.
+        assert_eq!(start_first_label(true, true, false), Some("Sync, then start…"));
+        // An older server needs the whole update, not only its mods.
+        assert_eq!(start_first_label(true, true, true), Some("Update the server first…"));
+        assert_eq!(start_first_label(false, false, true), Some("Update the server first…"));
+    }
+
+    #[test]
+    fn the_server_pack_button_names_its_source() {
+        assert_eq!(pack_button(false), "Update from server pack");
+        assert_eq!(pack_button(true), "Update from this pack");
+    }
+}

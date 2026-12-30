@@ -1431,8 +1431,8 @@ impl SettingsTab {
             .flex_none()
             .h_full()
             .gap_0p5()
-            .px_3()
-            .py_3()
+            .pr_3()
+            .pb_3()
             .border_r_1()
             .border_color(theme.border)
             .child(

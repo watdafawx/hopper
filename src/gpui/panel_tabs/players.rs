@@ -529,7 +529,7 @@ impl Render for PlayersTab {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .p_4()
+                .pb_4()
                 .gap_5()
                 .children(err.map(|e| div().text_sm().text_color(theme.danger).child(e)))
                 .child(section(IconName::Users, "Online now", Some(online_note), online, online_empty))

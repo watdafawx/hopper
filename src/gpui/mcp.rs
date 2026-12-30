@@ -448,6 +448,10 @@ fn navigate(app: &mut AppView, v: &Value, window: &mut Window, cx: &mut Context<
         app.go(Page::Browse, cx);
         app.browse.update(cx, |b, cx| b.show_project(id, cx));
     }
+    // `server_tab` with an instance's Server tab open: that page's tab.
+    if let (None, Some(tab), Page::Library, Some(page)) = (s("server"), s("server_tab"), app.page, app.library.read(cx).open_server_page().cloned()) {
+        page.update(cx, |v, cx| v.set_tab_named(&tab, cx));
+    }
     if let Some(name) = s("server") {
         let name = name.to_lowercase();
         let root = app

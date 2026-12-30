@@ -241,7 +241,7 @@ impl AppView {
         .detach();
         let library = cx.new(|cx| LibraryView::new(store.clone(), window, cx));
         let browse = cx.new(|cx| BrowseView::new(store.clone(), window, cx));
-        let servers = cx.new(|cx| ServersView::new(store.clone(), window, cx));
+        let servers = cx.new(|cx| ServersView::new(store.clone(), None, window, cx));
         let settings = cx.new(|cx| SettingsPage::new(store.clone(), window, cx));
         let tasks = cx.new(|cx| crate::tasks::TasksButton::new(store.clone(), cx));
         let me = cx.entity().downgrade();
@@ -578,11 +578,7 @@ impl AppView {
                     let server = server.clone();
                     this.open_sync(Some(server), cx);
                 }
-                LibraryEvent::ServerLogs(server, rel) => {
-                    let (server, rel) = (server.clone(), rel.clone());
-                    this.servers.update(cx, |s, cx| s.open_logs(server, rel, cx));
-                    this.go(Page::Servers, cx);
-                }
+                LibraryEvent::Servers(event) => this.servers_event(event, cx),
                 LibraryEvent::BrowsePacks => {
                     this.browse
                         .update(cx, |b, cx| b.browse_class(hopper::cf::CLASS_MODPACKS, cx));
@@ -593,45 +589,7 @@ impl AppView {
                     crate::setup_wizard::open(this.store.clone(), cx.entity().downgrade(), false, window, cx)
                 }
             }),
-            cx.subscribe(&servers, |this, _, event, cx| match event {
-                ServersEvent::OpenSettings(id) => this.open_settings_at(id, cx),
-                ServersEvent::BrowsePacks(place) => {
-                    let place = place.clone();
-                    this.browse.update(cx, |b, cx| b.browse_packs_for_server(place, cx));
-                    this.go(Page::Browse, cx);
-                }
-                ServersEvent::Browse { root, class } => {
-                    let (root, class) = (root.clone(), *class);
-                    this.browse.update(cx, |b, cx| b.browse_for(root, class, None, cx));
-                    this.go(Page::Browse, cx);
-                }
-                ServersEvent::BrowseInto { root, class, dest } => {
-                    let (root, class, dest) = (root.clone(), *class, dest.clone());
-                    this.browse.update(cx, |b, cx| b.browse_for(root, class, dest, cx));
-                    this.go(Page::Browse, cx);
-                }
-                ServersEvent::Find { root, text } => {
-                    let (root, text) = (root.clone(), text.clone());
-                    this.browse.update(cx, |b, cx| {
-                        b.browse_for(root, hopper::cf::CLASS_MODS, None, cx);
-                        b.find(text, cx);
-                    });
-                    this.go(Page::Browse, cx);
-                }
-                ServersEvent::OpenProject { root, project } => {
-                    let (root, project) = (root.clone(), *project);
-                    this.browse.update(cx, |b, cx| b.open_project(root, project, cx));
-                    this.go(Page::Browse, cx);
-                }
-                // "Not now" on the servers intro: back where the user was.
-                ServersEvent::Leave => {
-                    if this.history.can_step(true) {
-                        this.step(true, cx);
-                    } else {
-                        this.go(Page::Library, cx);
-                    }
-                }
-            }),
+            cx.subscribe(&servers, |this, _, event, cx| this.servers_event(event, cx)),
             cx.subscribe(&browse, |this, _, event, cx| match event {
                 BrowseEvent::OpenInstance(root) => {
                     let root = root.clone();
@@ -990,6 +948,61 @@ impl AppView {
         }
     }
 
+    /// What a server's page asks for: the Servers page, or the one in an
+    /// instance's Server tab.
+    fn servers_event(&mut self, event: &ServersEvent, cx: &mut Context<Self>) {
+        match event {
+            // The Library opens it itself.
+            ServersEvent::SeeCrash(_) => {}
+            ServersEvent::OpenSettings(id) => self.open_settings_at(id, cx),
+            ServersEvent::BrowsePacks(place) => {
+                let place = place.clone();
+                self.browse.update(cx, |b, cx| b.browse_packs_for_server(place, cx));
+                self.go(Page::Browse, cx);
+            }
+            ServersEvent::Browse { root, class } => {
+                let (root, class) = (root.clone(), *class);
+                self.browse.update(cx, |b, cx| b.browse_for(root, class, None, cx));
+                self.go(Page::Browse, cx);
+            }
+            ServersEvent::BrowseInto { root, class, dest } => {
+                let (root, class, dest) = (root.clone(), *class, dest.clone());
+                self.browse.update(cx, |b, cx| b.browse_for(root, class, dest, cx));
+                self.go(Page::Browse, cx);
+            }
+            ServersEvent::Find { root, text } => {
+                let (root, text) = (root.clone(), text.clone());
+                self.browse.update(cx, |b, cx| {
+                    b.browse_for(root, hopper::cf::CLASS_MODS, None, cx);
+                    b.find(text, cx);
+                });
+                self.go(Page::Browse, cx);
+            }
+            ServersEvent::OpenProject { root, project } => {
+                let (root, project) = (root.clone(), *project);
+                self.browse.update(cx, |b, cx| b.open_project(root, project, cx));
+                self.go(Page::Browse, cx);
+            }
+            // "Not now" on the servers intro: back where the user was.
+            ServersEvent::Leave => {
+                if self.history.can_step(true) {
+                    self.step(true, cx);
+                } else {
+                    self.go(Page::Library, cx);
+                }
+            }
+        }
+    }
+
+    /// A server whose settings hold changes not saved yet, on either page
+    /// that shows servers: its folder, the form, and whether it's the one in
+    /// an instance's Server tab.
+    fn unsaved_server(&self, skip: &[EntityId], cx: &App) -> Option<(std::path::PathBuf, Entity<crate::panel_tabs::settings::SettingsTab>, bool)> {
+        [(&self.servers, false), (self.library.read(cx).server_page(), true)]
+            .into_iter()
+            .find_map(|(p, inside)| p.read(cx).unsaved_settings(skip, cx).map(|(root, form)| (root, form, inside)))
+    }
+
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         match self.page {
             Page::Browse => self.browse.update(cx, |b, cx| b.focus_search(window, cx)),
@@ -1045,9 +1058,15 @@ impl AppView {
     fn dropped(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
         // On the Servers page a drop goes into the open server or nowhere:
         // never into the Library's instance, which isn't on screen.
+        // A server open in the Library's Server tab takes them on the same tabs.
         let on_servers = self.page == Page::Servers;
-        if on_servers {
-            if let Some(root) = self.servers.read(cx).mods_drop_target() {
+        let server_page = match self.page {
+            Page::Servers => Some(self.servers.clone()),
+            Page::Library => self.library.read(cx).open_server_page().cloned(),
+            _ => None,
+        };
+        if let Some(page) = server_page {
+            if let Some(root) = page.read(cx).mods_drop_target() {
                 let jars: Vec<std::path::PathBuf> = paths.paths().iter().filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar"))).cloned().collect();
                 if jars.is_empty() {
                     window.push_notification(gpui_kit::component::notification::Notification::info("Drop .jar files here to add them to the server."), cx);
@@ -1076,13 +1095,13 @@ impl AppView {
                 );
                 return;
             }
-            if let Some(files) = self.servers.read(cx).files_drop_target() {
+            if let Some(files) = page.read(cx).files_drop_target() {
                 let paths = paths.paths().to_vec();
                 files.update(cx, |f, cx| f.drop_files(paths, window, cx));
                 return;
             }
             // A modpack still becomes a new instance.
-            if !paths.paths().iter().all(|p| crate::store::is_pack(p).unwrap_or(false)) {
+            if on_servers && !paths.paths().iter().all(|p| crate::store::is_pack(p).unwrap_or(false)) {
                 window.push_notification(
                     gpui_kit::component::notification::Notification::info("Files can't be dropped here. Open the server's Mods or Files tab first."),
                     cx,
@@ -1191,6 +1210,14 @@ impl AppView {
         }
         if page == Page::Servers && self.page != Page::Servers {
             self.servers.update(cx, |s, cx| s.shown(cx));
+        }
+        // A server in the Library's Server tab, the same.
+        if let Some(p) = self.library.read(cx).open_server_page().cloned() {
+            match (self.page == Page::Library, page == Page::Library) {
+                (true, false) => p.update(cx, |p, cx| p.hidden(cx)),
+                (false, true) => p.update(cx, |p, cx| p.shown(cx)),
+                _ => {}
+            }
         }
     }
 
@@ -1380,7 +1407,7 @@ impl AppView {
                 matches!(store.self_update(), Some(crate::store::SelfUpdate::Ready(_)))
                     && store.busy_reason().is_none()
                     // Waits too while server settings aren't saved.
-                    && this.servers.read(cx).unsaved_settings(&[], cx).is_none()
+                    && this.unsaved_server(&[], cx).is_none()
             });
             match go {
                 Ok(true) => {
@@ -2129,7 +2156,7 @@ fn settled(
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
     let Some(app) = app_view(window, cx) else { return true };
-    let Some((root, tab)) = app.read(cx).servers.read(cx).unsaved_settings(&skip, cx) else { return true };
+    let Some((root, tab, inside)) = app.read(cx).unsaved_server(&skip, cx) else { return true };
     let name = app.read(cx).store.read(cx).server(&root).map_or_else(|| "the server".to_string(), |s| widgets::short_label(&s.name, 40));
     let mut done = skip;
     done.push(tab.entity_id());
@@ -2165,6 +2192,11 @@ fn settled(
                         }
                         // Stay, and show the form with what went wrong.
                         app.update(cx, |a, cx| {
+                            if inside {
+                                a.library.update(cx, |l, cx| l.open_server_settings(&root, cx));
+                                a.go(Page::Library, cx);
+                                return;
+                            }
                             a.open_server(root.clone(), cx);
                             a.servers.update(cx, |s, cx| s.set_tab_named("Settings", cx));
                         })

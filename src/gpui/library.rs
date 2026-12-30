@@ -9,6 +9,7 @@ use crate::logs::LogsView;
 use crate::notice_slot::{self, Notice, Tier};
 use crate::part::Part;
 use crate::rigsync::SyncPanel;
+use crate::servers::{ServersEvent, ServersView};
 use crate::store::{self, Msg, Store};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -265,8 +266,8 @@ pub enum LibraryEvent {
     OpenProject { root: PathBuf, project: u64 },
     /// Compare a server with its pack (its Sync tab on the Servers page).
     Compare(PathBuf),
-    /// A server's Logs & crashes (Servers page), on one crash report.
-    ServerLogs(PathBuf, Option<String>),
+    /// What the paired server's page in the Server tab asks for.
+    Servers(ServersEvent),
 }
 
 impl EventEmitter<LibraryEvent> for LibraryView {}
@@ -376,7 +377,13 @@ pub struct LibraryView {
     hero_stats: widgets::Fit,
     tabs_fit: widgets::Fit,
     addons: Entity<AddonsView>,
+    /// The Server tab: the Servers page's view of the paired server.
+    page: Entity<ServersView>,
+    /// The page's own comparison with the pack, control and crash, for the
+    /// header above it.
     server: Entity<SyncPanel>,
+    control: Entity<crate::server_control::ServerControl>,
+    strip: Entity<crate::server_crash::CrashStrip>,
     worlds: Entity<WorldsView>,
     configs: Entity<crate::configs_tab::ConfigsTab>,
     /// A mod's config beside the Mods tab, from its config button.
@@ -739,6 +746,30 @@ impl LibraryView {
         if self.tab == InstTab::Settings {
             self.settings.update(cx, |s, cx| s.save_if_dirty(window, cx));
         }
+        if let Some(p) = self.open_server_page() {
+            p.update(cx, |p, cx| p.save_settings(window, cx));
+        }
+    }
+
+    /// The paired server's page (it keeps settings not saved yet).
+    pub(crate) fn server_page(&self) -> &Entity<ServersView> {
+        &self.page
+    }
+
+    /// That page while the Server tab is open.
+    pub(crate) fn open_server_page(&self) -> Option<&Entity<ServersView>> {
+        (self.tab == InstTab::Server).then_some(&self.page)
+    }
+
+    /// The Settings of the server in `server`, in its pack's Server tab.
+    pub(crate) fn open_server_settings(&mut self, server: &Path, cx: &mut Context<Self>) {
+        let store = self.store.read(cx);
+        let Some(inst) = store.server(server).and_then(|s| store.paired(s)).map(|i| i.root.clone()) else { return };
+        self.store.update(cx, |s, cx| s.show_server(&inst, server, cx));
+        if self.select(inst, cx) {
+            self.set_tab(InstTab::Server, cx);
+            self.page.update(cx, |p, cx| p.set_tab_named("Settings", cx));
+        }
     }
 
     /// Where dropped files go: the picked instance, and the folder for the
@@ -843,11 +874,6 @@ impl LibraryView {
     pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search instances"));
         let addons = cx.new(|cx| AddonsView::new(store.clone(), window, cx));
-        let server = cx.new(|cx| {
-            let mut p = SyncPanel::new(store.clone(), window, cx);
-            p.set_in_instance(true);
-            p
-        });
         let worlds = cx.new(|cx| WorldsView::new(store.clone(), window, cx));
         let configs = cx.new(|cx| crate::configs_tab::ConfigsTab::new(store.clone(), window, cx));
         let peek = addons.read(cx).peek().clone();
@@ -855,18 +881,27 @@ impl LibraryView {
         let settings = cx.new(|cx| InstanceSettings::new(store.clone(), window, cx));
         let logs = cx.new(|cx| LogsView::new(store.clone(), window, cx));
         let friends = cx.new(|cx| crate::friends::FriendsPanel::new(store.clone(), window, cx));
-        server.update(cx, |s, _| s.set_peek(peek.clone()));
-        let control = server.read(cx).control().clone();
+        let page = cx.new(|cx| ServersView::new(store.clone(), Some(peek.clone()), window, cx));
+        // The page's tables took it for their logos.
+        let logos = addons.read(cx).logos().clone();
+        peek.update(cx, |p, _| p.set_logos(logos));
+        let (server, control, strip) = {
+            let p = page.read(cx);
+            (p.sync().clone(), p.control().clone(), p.strip().clone())
+        };
         let subs = vec![
-            // The header's server dot and sync chip follow the panel's polls
-            // and the Server tab's comparison and crash read.
+            // The header's server dot and chips follow the panel's polls, the
+            // comparison and the crash.
             cx.observe(&control, |_, _, cx| cx.notify()),
             cx.observe(&server, |_, _, cx| cx.notify()),
-            cx.subscribe(&server, |_, _, e: &crate::rigsync::SyncEvent, cx| {
-                if let crate::rigsync::SyncEvent::SeeCrash(root, rel) = e {
-                    cx.emit(LibraryEvent::ServerLogs(root.clone(), rel.clone()));
+            cx.observe(&strip, |_, _, cx| cx.notify()),
+            cx.subscribe(&page, |this, page, e: &ServersEvent, cx| match e {
+                // In place: the server's Logs & crashes is right here.
+                ServersEvent::SeeCrash(rel) => {
+                    this.set_tab(InstTab::Server, cx);
+                    page.update(cx, |p, cx| p.see_crash(rel.clone(), cx));
                 }
-                cx.notify()
+                e => cx.emit(LibraryEvent::Servers(e.clone())),
             }),
             // A mod's page that opens takes the dock from the others.
             crate::browse::observe_peek(&peek, cx, |this, cx| this.peek_changed(cx)),
@@ -919,7 +954,7 @@ impl LibraryView {
         }));
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.server.update(cx, |p, cx| p.refresh_state(cx));
+                this.control.update(cx, |c, cx| c.refresh(cx));
                 // Packs installed or files added while Hopper was in the
                 // background, in case their file events were missed.
                 this.store.read(cx).disk_check();
@@ -959,7 +994,10 @@ impl LibraryView {
             hero_stats: Default::default(),
             tabs_fit: Default::default(),
             addons,
+            page,
             server,
+            control,
+            strip,
             worlds,
             configs,
             config_panel: None,
@@ -1036,9 +1074,8 @@ impl LibraryView {
         }
     }
 
-    /// Keeps a valid instance picked.
-    /// On the Server tab, points the compare panel at the paired server once
-    /// it is known: at startup the tab opens before the servers have loaded.
+    /// On the Server tab, points its page at the paired server once it is
+    /// known: at startup the tab opens before the servers have loaded.
     fn follow_paired_server(&mut self, cx: &mut Context<Self>) {
         if self.tab != InstTab::Server {
             return;
@@ -1047,9 +1084,7 @@ impl LibraryView {
         let Some(server) = self.store.read(cx).server_of(root).map(|s| s.root.clone()) else {
             return;
         };
-        if self.server.read(cx).server() != Some(server.as_path()) {
-            self.server.update(cx, |p, cx| p.show(server, cx));
-        }
+        self.page.update(cx, |p, cx| p.follow(server, cx));
     }
 
     /// Points the server control at the picked instance's server (for the
@@ -1060,13 +1095,15 @@ impl LibraryView {
         let Some(server) = self.store.read(cx).server_of(root).map(|s| s.root.clone()) else {
             return;
         };
-        self.server.update(cx, |p, cx| {
-            p.watch(server.clone(), cx);
+        self.control.update(cx, |c, cx| {
+            c.show(server.clone(), cx);
             if again {
-                p.refresh_state(cx);
-                p.refresh_crash(server.clone(), cx);
+                c.refresh(cx);
             }
         });
+        if again {
+            self.strip.update(cx, |s, cx| s.refresh(server.clone(), cx));
+        }
         if !again && self.crashes.contains_key(&server) {
             return;
         }
@@ -1089,15 +1126,15 @@ impl LibraryView {
     /// A server's dot color, state word and, when its last start crashed,
     /// why: the Server tab's reading when it has one, else the header's.
     fn server_state(&self, root: &Path, cx: &App) -> (Hsla, &'static str, Option<String>) {
-        let panel = self.server.read(cx);
-        let crash = match panel.crash_of(root, cx) {
+        let strip = self.strip.read(cx);
+        let crash = match strip.crash_for(root) {
             Some(c) => c.cloned(),
             None => self.crashes.get(root).cloned().flatten(),
         };
         let look = crate::server_state::look(self.store.read(cx), root, cx);
         let reason = match look.kind {
-            crate::server_state::Kind::Unreachable => Some(format!("Can't reach {}", panel.control().read(cx).panel_name(cx))),
-            crate::server_state::Kind::Crashed => crash.map(|c| panel.crash_line(root, &c, cx)),
+            crate::server_state::Kind::Unreachable => Some(format!("Can't reach {}", self.control.read(cx).panel_name(cx))),
+            crate::server_state::Kind::Crashed => crash.map(|c| strip.card_line(root, &c).unwrap_or_else(|| crate::rigsync::crash_reason(&c))),
             _ => None,
         };
         (look.color(cx), look.kind.word(), reason)
@@ -1126,10 +1163,12 @@ impl LibraryView {
             let tip = match (&reason, word) {
                 (Some(r), "unreachable") => r.clone(),
                 (Some(r), _) => crashed_tip(&name, word, r),
-                (None, "") => format!("{name}: its mods compared with this instance's (the Server tab)"),
-                (None, w) => format!("{name} is {w}{players}. Opens the Server tab."),
+                (None, "") => format!("{name}: its page, and its mods compared with this instance's"),
+                (None, w) => format!("{name} is {w}{players}"),
             };
-            return Some(ServerTabLook { dot: Some(dot), label: name, count, tip: Some(tip) });
+            // Open, the server's own header says all of it.
+            let tip = (self.tab != InstTab::Server).then_some(tip);
+            return Some(ServerTabLook { dot: Some(dot), label: name, count, tip });
         }
         if tools && !store.servers().is_empty() {
             return Some(ServerTabLook {
@@ -1211,6 +1250,10 @@ impl LibraryView {
     /// Opens a project's page docked beside an instance, on the Mods tab
     /// unless the tab shown already has the panel.
     pub fn peek(&mut self, root: PathBuf, project: u64, cx: &mut Context<Self>) {
+        // The Server tab's page opens it beside itself, about its server too.
+        if self.tab == InstTab::Server && self.page.update(cx, |p, cx| p.take_peek(&root, project, cx)) {
+            return;
+        }
         if self.selected.as_ref() != Some(&root) && !self.select(root.clone(), cx) {
             return;
         }
@@ -1275,7 +1318,7 @@ impl LibraryView {
             self.last_sub[g] = tab;
         }
         if self.tab == InstTab::Server && tab != InstTab::Server {
-            self.server.update(cx, |p, cx| p.hidden(cx));
+            self.page.update(cx, |p, cx| p.closed(cx));
         }
         if tab != self.tab {
             let (a, b) = (self.tab as i32, tab as i32);
@@ -1394,9 +1437,11 @@ impl LibraryView {
             let peek = self.addons.read(cx).peek().clone();
             peek.update(cx, |p, cx| p.peek_project(root.clone(), None, cx));
             let server = self.store.read(cx).server_of(&root).map(|s| s.root.clone());
-            if let Some(s) = server {
-                self.server.update(cx, |p, cx| p.show(s, cx));
-            }
+            self.page.update(cx, |p, cx| match server {
+                Some(s) => p.embed(s, cx),
+                // This instance has none: the last one's polls slow down.
+                None => p.closed(cx),
+            });
             return;
         }
         let Some(class) = self.tab.class() else {
@@ -1777,6 +1822,26 @@ impl LibraryView {
                     .icon(IconName::Package)
                     .tooltip("Find a modpack")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(LibraryEvent::BrowsePacks))),
+            )
+            .child(
+                Button::new("rail-import")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Download)
+                    .tooltip("Import a modpack zip or .mrpack")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::dialogs::import_pack(this.store.clone(), window, cx)
+                    })),
+            )
+            .child(
+                Button::new("rail-redeem")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Link)
+                    .tooltip("Install from a share code")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::dialogs::open_redeem(this.store.clone(), window, cx)
+                    })),
             )
             .child(div().w_8().h_px().my_1().bg(theme.sidebar_border))
             .child(
@@ -2264,13 +2329,14 @@ impl LibraryView {
         }));
         notices.extend(hint);
         notices.extend(self.world_notice(&inst.root, cx));
-        // The paired server's, when it was moved away (its Start is off).
-        if self.store.read(cx).server_tools()
+        // The paired server's, when it was moved away (its Start is off). On
+        // the Server tab its own page says it.
+        if self.tab != InstTab::Server
+            && self.store.read(cx).server_tools()
             && let Some(server) = self.store.read(cx).server_of(&inst.root).map(|s| s.root.clone())
         {
-            let control = self.server.read(cx).control().clone();
-            notices.extend(control.update(cx, |c, cx| c.moved_notice(&server, cx)));
-            notices.extend(control.update(cx, |c, cx| c.world_notice(&server, cx)));
+            notices.extend(self.control.update(cx, |c, cx| c.moved_notice(&server, cx)));
+            notices.extend(self.control.update(cx, |c, cx| c.world_notice(&server, cx)));
         }
         notices
     }
@@ -3345,8 +3411,7 @@ impl LibraryView {
             && self.addons.read(cx).typing(window, cx)
     }
 
-    /// The open tab's cached view. Not Overview (drawn with the page) nor
-    /// Server: the page observes that panel, so telling it would loop.
+    /// The open tab's cached view. Not Overview (drawn with the page).
     fn tab_view(&self) -> Option<EntityId> {
         Some(match self.tab {
             InstTab::Mods | InstTab::ResourcePacks | InstTab::Shaders | InstTab::Datapacks => self.addons.entity_id(),
@@ -3355,11 +3420,12 @@ impl LibraryView {
             InstTab::Screenshots => self.shots.entity_id(),
             InstTab::Settings => self.settings.entity_id(),
             InstTab::Logs => self.logs.entity_id(),
-            InstTab::Overview | InstTab::Server => return None,
+            InstTab::Server => self.page.entity_id(),
+            InstTab::Overview => return None,
         })
     }
 
-    /// The paired rig server compared in place, or a picker to pair one.
+    /// The paired server's page, or a picker to pair one.
     fn server_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(root) = self.selected.clone() else {
             return div().into_any_element();
@@ -3367,13 +3433,12 @@ impl LibraryView {
         let store = self.store.read(cx);
         match store.servers_of(&root).len() {
             0 => {}
-            // One server: the compare panel as it always was.
-            1 => return cached(self.server.clone()),
+            1 => return cached(self.page.clone()),
             _ => {
                 return v_flex()
                     .size_full()
                     .child(self.server_strip(&root, cx))
-                    .child(div().flex_1().min_h_0().child(cached(self.server.clone())))
+                    .child(div().flex_1().min_h_0().pt_3().child(cached(self.page.clone())))
                     .into_any_element();
             }
         }
@@ -3620,8 +3685,10 @@ impl LibraryView {
         // server's comparison runs here too, so the chip is there on every
         // tab (the Server tab's own `show` takes over when it opens).
         let paired = self.store.read(cx).server_tools().then(|| self.store.read(cx).server_of(&inst.root).map(|s| s.root.clone())).flatten();
-        let paired_root = paired.clone();
-        let server_chip = paired.and_then(|root| {
+        // On the Server tab the server's own header and notices say these.
+        let here = self.tab == InstTab::Server;
+        let paired_root = paired.clone().filter(|_| !here);
+        let server_chip = paired.filter(|_| !here).and_then(|root| {
             if self.server.read(cx).server() != Some(root.as_path()) {
                 self.server.update(cx, |p, cx| p.quiet(root, cx));
             }
@@ -3629,7 +3696,7 @@ impl LibraryView {
         });
         // The pre-join check (the server would turn the pack away, or has
         // other mods) is part of that chip: red, and its list in the popover.
-        let server_chip = crate::join_help::into_chip(&self.store, &inst.root, server_chip, cx);
+        let server_chip = crate::join_help::into_chip(&self.store, &inst.root, server_chip, cx).filter(|c| !here || c.look.fixed);
         // The page's notices are strips docked under the tab's content; the
         // hero says what they are in a chip each, a click on it flashes its
         // strip. A start that looks stuck and the paired server's crash have
@@ -3641,7 +3708,17 @@ impl LibraryView {
             let minutes = self.store.read(cx).stuck(&inst.root).and_then(|r| hopper::syncchip::stuck_minutes(&r.headline));
             notice_slot::run_chip(&dock_key, &dock_key, hopper::syncchip::RunProblem::Stuck { minutes }, &run_notices)
         };
-        let crash_notices = paired_root.as_ref().map(|root| self.server.update(cx, |p, cx| p.crash_notices(root, cx))).unwrap_or_default();
+        let crash_notices: Vec<Notice> = paired_root
+            .as_ref()
+            .and_then(|root| {
+                let up = crate::rigsync::server_online(self.store.read(cx), Some(self.control.read(cx)), root);
+                self.strip.update(cx, |s, cx| {
+                    s.show(root.clone(), up, cx);
+                    s.notice(cx)
+                })
+            })
+            .into_iter()
+            .collect();
         let server_crash = paired_root.as_ref().and_then(|root| {
             notice_slot::run_chip(&dock_key, &format!("server:{}", root.display()), hopper::syncchip::RunProblem::ServerCrashed, &crash_notices)
         });
@@ -3746,7 +3823,7 @@ fn pack_version_label(v: &str) -> String {
 /// The Server tab's hover words for a crashed server. `why` may be a whole
 /// sentence already.
 fn crashed_tip(name: &str, word: &str, why: &str) -> String {
-    format!("{name}: {word}, {}. Opens the Server tab.", why.trim_end_matches('.'))
+    format!("{name}: {word}, {}.", why.trim_end_matches('.'))
 }
 
 /// A loader's name without its version ("NeoForge 21.1.259" to "NeoForge").
@@ -3816,7 +3893,7 @@ mod header_tests {
     #[test]
     fn crashed_server_tip_has_one_full_stop() {
         for why in ["It ran out of memory.", "It ran out of memory"] {
-            assert_eq!(crashed_tip("Survival", "crashed", why), "Survival: crashed, It ran out of memory. Opens the Server tab.");
+            assert_eq!(crashed_tip("Survival", "crashed", why), "Survival: crashed, It ran out of memory.");
         }
     }
 
@@ -4082,7 +4159,7 @@ impl Render for LibraryView {
             a.room = Some(room);
             a.list_open = list_open;
         });
-        self.server.update(cx, |p, _| p.room = Some(room));
+        self.page.update(cx, |p, cx| p.set_room(room, list_open, cx));
         let view = cx.entity();
         let (list, page) = self
             .parts

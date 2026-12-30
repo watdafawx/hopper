@@ -1,5 +1,8 @@
-//! The Servers page: what each server is and runs, and (its Sync tab) the
-//! server against its pack. With server tools off, an intro to them.
+//! One server's page: what it is and runs, and (its Sync tab) the server
+//! against its pack. The Servers page shows it beside the list of servers;
+//! an instance's Server tab shows the same view under the instance's own
+//! header (`embedded`), with its header in one row. With server tools off,
+//! the Servers page is an intro to them.
 
 use crate::panel_tabs;
 use crate::widgets::Clickable as _;
@@ -21,56 +24,67 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::model::ModInfo;
-use hopper::server::{Manager, ServerInfo, Status, ping_text};
+use hopper::server::{Manager, ServerInfo, ping_text};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// The server's last ping as a status chip beside the state chips: the
-/// round trip (tinted by how good it is), "Didn't answer" in red, a spinner
-/// while a ping is on its way. Clicking pings again. `said`: the state pill
-/// already says it didn't answer, so this only offers to ping.
-fn ping_pill(store: &Entity<Store>, server: &ServerInfo, said: bool, cx: &App) -> AnyElement {
-    let s = store.read(cx);
-    let theme = cx.theme();
-    let pinging = s.pinging(&server.root);
-    let (color, text): (Hsla, SharedString) = match (pinging, s.status(&server.root)) {
-        (true, _) => (theme.muted_foreground, "Pinging".into()),
-        (_, None) => (theme.muted_foreground, "Ping".into()),
-        (_, Some(st)) if said && st.ms().is_none() => (theme.muted_foreground, "Ping again".into()),
-        (_, Some(st)) => (
-            widgets::ping_color(st.ms(), cx),
-            match st.ms() {
-                Some(ms) => ping_text(ms).into(),
-                None => "Didn't answer".into(),
-            },
-        ),
-    };
-    let (store, srv) = (store.clone(), server.clone());
-    let hover = color.opacity(0.2);
-    widgets::pill(text, color, false)
-        .id("ping")
-        .clickable(cx)
-        .hover(move |st| st.bg(hover))
-        .tooltip(|window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new("Ping it again, like the multiplayer screen").build(window, cx)
-        })
-        // An hourglass, not a spinner: an offline server's ping takes seconds,
-        // and each spinner frame drew the whole page again.
-        .when(pinging, |d| d.child(Icon::new(IconName::Hourglass).xsmall().text_color(color)))
-        .on_click(move |_, _, cx| {
-            if store.read(cx).pinging(&srv.root) {
-                return;
-            }
-            store.update(cx, |s, cx| {
-                s.ping(&srv);
-                cx.notify();
-            })
-        })
-        .into_any_element()
+/// What the state pill says on hover: who runs the server, where else it is
+/// listed and its last ping, then what a click does.
+fn state_tip(manager: Option<&str>, also: Option<&str>, ping: Option<&str>, click: Option<&str>) -> String {
+    let facts = [manager.map(|m| format!("Managed by {m}")), also.map(|a| format!("Also in {a}")), ping.map(str::to_string)];
+    let facts = facts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    [Some(facts).filter(|f| !f.is_empty()), click.map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join(". ")
 }
 
+/// Whether the pack's loader is the server's: said only when both are known.
+fn loader_note(server: Option<&str>, pack: &str) -> &'static str {
+    match server.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) if !pack.trim().is_empty() => {
+            if s == pack.trim().replace('-', " ") { " (matches)" } else { " (differs)" }
+        }
+        _ => "",
+    }
+}
+
+/// What a server's header gives up for room, one a level (`widgets::Fit`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    /// How the panel is reached, after "Open in browser".
+    Via,
+    /// The word on Open in browser / Folder.
+    OpenWord,
+    /// The address (the one-row header; the big one has a facts line).
+    Address,
+    /// The word "History" (its count stays).
+    HistoryWord,
+    /// The chips say it in short.
+    ChipWords,
+    /// The words on Restart and Stop.
+    ControlWords,
+    /// History and Open move into ⋯.
+    Fold,
+    /// The chips are icons.
+    ChipIcons,
+}
+
+const PAGE_STEPS: &[Step] = &[Step::Via, Step::OpenWord, Step::HistoryWord, Step::ControlWords, Step::Fold];
+const ROW_STEPS: &[Step] = &[
+    Step::Via,
+    Step::OpenWord,
+    Step::Address,
+    Step::HistoryWord,
+    Step::ChipWords,
+    Step::ControlWords,
+    Step::Fold,
+    Step::ChipIcons,
+];
+
+/// Whether a header of these `steps` still shows `step` at `level`.
+fn keeps(steps: &[Step], level: usize, step: Step) -> bool {
+    steps.iter().position(|s| *s == step).is_none_or(|i| i >= level)
+}
 
 /// Small signal bars for a server that answers, with its ping on hover
 /// (the server list's rows and the Library's Server tab).
@@ -147,25 +161,25 @@ fn motd_line(raw: &str, cx: &App) -> Option<Div> {
         return None;
     }
     let fg = cx.theme().foreground;
-    Some(
-        h_flex()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .children(spans.into_iter().map(move |s| {
-                let color = s.color.map_or(fg, |c| rgb(c).into());
-                div()
-                    .flex_none()
-                    .text_color(color)
-                    .when(s.bold, |d| d.font_weight(FontWeight::BOLD))
-                    .when(s.italic, |d| d.italic())
-                    .when(s.underline, |d| d.underline())
-                    .when(s.strike, |d| d.line_through())
-                    .child(s.text)
-            })),
-    )
+    // One text, not a box per colour: only a text can end in "…".
+    let (mut line, mut marks) = (String::new(), Vec::new());
+    for s in spans {
+        let start = line.len();
+        line.push_str(&s.text);
+        marks.push((
+            start..line.len(),
+            HighlightStyle {
+                color: Some(s.color.map_or(fg, |c| rgb(c).into())),
+                font_weight: s.bold.then_some(FontWeight::BOLD),
+                font_style: s.italic.then_some(FontStyle::Italic),
+                underline: s.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
+                strikethrough: s.strike.then(|| StrikethroughStyle { thickness: px(1.), ..Default::default() }),
+                ..Default::default()
+            },
+        ));
+    }
+    Some(div().min_w_0().truncate().child(StyledText::new(line).with_highlights(marks)))
 }
-
 /// A list row's pill: the players while it runs, else the state's word.
 /// None for one that is just off (or only pinged): its light says it.
 fn list_pill(s: &Store, root: &std::path::Path, cx: &App) -> Option<(String, Look)> {
@@ -245,13 +259,6 @@ fn server_list(
         .iter()
         .map(|i| (i.root.clone(), i.name.clone()))
         .collect();
-    // Running servers first within each group.
-    let running = |srv: &ServerInfo| {
-        s.panel_stats(&srv.root).map_or_else(
-            || matches!(s.status(&srv.root), Some(Status::Online { .. })),
-            |p| p.running || p.starting,
-        )
-    };
     let row_for = |srv: &ServerInfo| {
         let active = picked == Some(&srv.root);
         let root = srv.root.clone();
@@ -472,7 +479,8 @@ fn server_list(
         if members.is_empty() && mine.is_empty() && matches!(g.kind, GroupKind::Folder) {
             continue;
         }
-        members.sort_by_key(|srv| !running(srv));
+        // In the store's order: with the running ones first, a server jumped
+        // away from under the pointer when it started.
         rows.push(group_head(&g, members.len() + mine.len(), folded, store, on_host.clone(), on_browse.clone(), cx));
         if !folded {
             rows.extend(mine.into_iter().filter_map(|m| making_row(m, store, on_pick.clone(), cx)));
@@ -566,6 +574,8 @@ struct Group {
     /// For `collapsed_groups`.
     key: String,
     name: String,
+    /// The name's tooltip, when it says more than the name.
+    tip: Option<String>,
     /// What it is ("Crafty", "SFTP"). Empty for a Hopper Server and its
     /// nodes: they get the web UI's chip (`machine_chip`) and "N servers".
     what: String,
@@ -589,7 +599,7 @@ fn groups(s: &Store) -> Vec<Group> {
     let st = s.settings();
     let mut out: Vec<Group> = Vec::new();
     for p in st.hopper_panels_on() {
-        out.push(Group { kind: GroupKind::Panel(p.id.clone()), key: format!("panel:{}", p.id), name: p.name.clone(), what: String::new() });
+        out.push(Group { kind: GroupKind::Panel(p.id.clone()), key: format!("panel:{}", p.id), name: p.name.clone(), tip: None, what: String::new() });
         let mut nodes: Vec<String> = s
             .servers()
             .iter()
@@ -606,6 +616,7 @@ fn groups(s: &Store) -> Vec<Group> {
             key: format!("node:{}:{n}", p.id),
             kind: GroupKind::Node(p.id.clone(), n),
             name,
+            tip: None,
             what: String::new(),
         }));
     }
@@ -613,7 +624,9 @@ fn groups(s: &Store) -> Vec<Group> {
     out.push(Group {
         kind: GroupKind::Folder,
         key: "folder".into(),
-        name: if folder.is_empty() { "Server folder".into() } else { folder.to_string() },
+        // On a network share they aren't on this PC.
+        name: if folder.starts_with(r"\\") { "Shared folder" } else { "Folders on this PC" }.into(),
+        tip: (!folder.is_empty()).then(|| folder.to_string()),
         what: {
             let mut kinds: Vec<&str> = hopper::panel::panels(st).iter().map(|p| hopper::panel::short_name(&p.kind)).collect();
             kinds.dedup();
@@ -624,9 +637,10 @@ fn groups(s: &Store) -> Vec<Group> {
         kind: GroupKind::Site(f.id.clone()),
         key: format!("site:{}", f.id),
         name: f.label(),
+        tip: None,
         what: f.proto.to_uppercase(),
     }));
-    out.push(Group { kind: GroupKind::Local, key: "local".into(), name: "This PC".into(), what: "hosted by Hopper".into() });
+    out.push(Group { kind: GroupKind::Local, key: "local".into(), name: "This PC".into(), tip: None, what: "hosted by Hopper".into() });
     out
 }
 
@@ -851,7 +865,7 @@ fn group_head(
                     // Gets the room the fixed bits leave and ends in an ellipsis;
                     // the whole name is in the tooltip. "Try again" sits on
                     // the line below with the error, so it can't squeeze it.
-                    let full: SharedString = g.name.clone().into();
+                    let full: SharedString = g.tip.clone().unwrap_or_else(|| g.name.clone()).into();
                     div()
                         .id(ElementId::Name(format!("group-name:{}", g.key).into()))
                         .min_w_0()
@@ -1138,6 +1152,11 @@ fn server_rail(
 
 pub struct ServersView {
     store: Entity<Store>,
+    /// Drawn as an instance's Server tab: no list, a one-row header, and mod
+    /// pages open in the instance's own dock.
+    embedded: bool,
+    /// Embedded: the instance's Server tab is open.
+    open: bool,
     /// The server list's width.
     list_panel: widgets::SidePanel,
     /// The Overview's modpack description, its GIFs playing.
@@ -1224,14 +1243,10 @@ pub struct ServersView {
     _subscriptions: Vec<Subscription>,
 }
 
-/// The header's levels for a narrow page (`widgets::Fit`): 1 the open
-/// button without how it reaches the panel, 2 that button as its icon,
-/// 3 Stop and Restart as icons.
-const HEADER_FIT_MAX: usize = 3;
-/// The Mods table pads itself as on an instance's page, inside the server
-/// body's own padding: it's drawn this much wider on each side (rem) so its
-/// rows line up with the tabs and get the room an instance's rows get.
-const MODS_INSET: f32 = 1.5;
+/// The space (rem) at both sides of a tab's content. Views that pad
+/// themselves (the Mods table, Configs, Worlds, Sync) are drawn this much
+/// wider, so every tab starts at the same edge.
+const INSET: f32 = 1.5;
 
 /// The Sync tab's code (see [`tabs_for`]).
 pub const TAB_SYNC: usize = 5;
@@ -1248,23 +1263,36 @@ const TAB_CONFIGS: usize = 10;
 const TAB_WORLDS: usize = 11;
 const TAB_DATAPACKS: usize = 12;
 
-/// A server's tabs, in order, as codes: a Hopper Server's servers have the
-/// panel's tabs (in the panel's order), others the ones Hopper reads itself.
-/// A server reached over SFTP / FTP (`site`) has no Worlds, Data packs or
-/// Backups: Hopper only holds a copy of some of its files. A folder on this PC has
-/// the panel's tabs too, answered here; Schedule only when Hopper runs it
-/// (`hosted`): the schedule is Hopper's to carry out.
-fn tabs_for(remote: bool, site: bool, hosted: bool) -> &'static [usize] {
-    if remote {
-        // The Data packs table reads the panel's list (`packs_where_api`).
-        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_FILES, TAB_MODS, TAB_CONFIGS, TAB_WORLDS, TAB_DATAPACKS, TAB_PLAYERS, TAB_BACKUPS, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC]
-    } else if site {
-        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_SETTINGS, TAB_MODS, TAB_CONFIGS, TAB_SYNC]
-    } else if hosted {
-        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_FILES, TAB_MODS, TAB_CONFIGS, TAB_WORLDS, TAB_DATAPACKS, TAB_PLAYERS, TAB_BACKUPS, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC]
-    } else {
-        &[TAB_OVERVIEW, TAB_CONSOLE, TAB_LOGS, TAB_FILES, TAB_MODS, TAB_CONFIGS, TAB_WORLDS, TAB_DATAPACKS, TAB_PLAYERS, TAB_BACKUPS, TAB_SETTINGS, TAB_SYNC]
-    }
+/// Every tab, in the order both pages show them.
+const TABS: [usize; 13] = [
+    TAB_OVERVIEW,
+    TAB_SYNC,
+    TAB_CONSOLE,
+    TAB_LOGS,
+    TAB_MODS,
+    TAB_CONFIGS,
+    TAB_WORLDS,
+    TAB_DATAPACKS,
+    TAB_FILES,
+    TAB_PLAYERS,
+    TAB_BACKUPS,
+    TAB_SCHEDULE,
+    TAB_SETTINGS,
+];
+
+/// The tabs a server has, in order, as codes. A server reached over SFTP /
+/// FTP (`site`) has only what Hopper's copy of some of its files can show. A
+/// folder on this PC has a Hopper Server's tabs too, answered here; Schedule
+/// only when Hopper runs it (`hosted`): the schedule is Hopper's to carry out.
+fn tabs_for(remote: bool, site: bool, hosted: bool) -> Vec<usize> {
+    TABS.into_iter()
+        .filter(|t| match *t {
+            _ if remote => true,
+            TAB_FILES | TAB_WORLDS | TAB_DATAPACKS | TAB_PLAYERS | TAB_BACKUPS => !site,
+            TAB_SCHEDULE => hosted && !site,
+            _ => true,
+        })
+        .collect()
 }
 
 fn tab_icon(code: usize) -> IconName {
@@ -1305,8 +1333,12 @@ fn tab_name(code: usize) -> &'static str {
     }
 }
 
-/// What the Servers page asks the app to do.
+/// What a server's page asks the app to do.
+#[derive(Clone)]
 pub enum ServersEvent {
+    /// Embedded, "See why" on the crash notice: the instance opens its
+    /// Server tab first, then this page the report.
+    SeeCrash(Option<String>),
     /// Settings › Servers, at one setting (the panel's address, the
     /// servers folder).
     OpenSettings(&'static str),
@@ -1329,38 +1361,35 @@ pub enum ServersEvent {
 impl EventEmitter<ServersEvent> for ServersView {}
 
 impl ServersView {
-    pub fn new(store: Entity<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// The Servers page, or an instance's Server tab when `dock` is given:
+    /// the instance's own panel for a mod's page.
+    pub fn new(store: Entity<Store>, dock: Option<Entity<crate::browse::BrowseView>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let embedded = dock.is_some();
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter jars"));
         let control = cx.new(|cx| {
             let mut c = ServerControl::new(store.clone(), window, cx);
             // The Servers page is about the server: the full rate.
-            c.set_active(true, cx);
+            c.set_active(!embedded, cx);
             c
         });
-        let sync = cx.new(|cx| {
-            let mut p = SyncPanel::new(store.clone(), window, cx);
-            p.set_in_server_page(true);
-            p
-        });
+        let sync = cx.new(|cx| SyncPanel::new(store.clone(), control.clone(), window, cx));
         let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
         let subs = vec![
             cx.observe(&control, |_, _, cx| cx.notify()),
             cx.observe(&sync, |_, _, cx| cx.notify()),
             cx.observe(&strip, |_, _, cx| cx.notify()),
             cx.subscribe(&strip, |this, _, e: &crate::server_crash::StripEvent, cx| match e {
+                crate::server_crash::StripEvent::SeeWhy(rel) if this.embedded => cx.emit(ServersEvent::SeeCrash(rel.clone())),
                 crate::server_crash::StripEvent::SeeWhy(rel) => this.see_crash(rel.clone(), cx),
                 crate::server_crash::StripEvent::Fixed => {
                     if let Some(r) = this.picked.clone() {
                         this.scan(r, true, cx);
                     }
+                    this.sync.update(cx, |p, cx| p.rescan(cx));
                 }
             }),
-            cx.subscribe(&control, |this, _, e: &ControlEvent, cx| match e {
+            cx.subscribe(&control, |_, _, e: &ControlEvent, cx| match e {
                 ControlEvent::SetUp => cx.emit(ServersEvent::OpenSettings("panel-url")),
-                // This page has a Console tab of its own.
-                ControlEvent::Console => this.set_tab(TAB_CONSOLE, cx),
-                // Only the sync tab's card asks for itself.
-                ControlEvent::Card(_) => {}
             }),
             cx.subscribe(&store, |this, _, e: &crate::store::StoreEvent, cx| match e {
                 crate::store::StoreEvent::PanelChanged(root, areas) => this.panel_changed(root, areas, cx),
@@ -1384,8 +1413,13 @@ impl ServersView {
         let logs = cx.new(|cx| crate::server_logs::ServerLogsView::new(store.clone(), window, cx));
         let configs = cx.new(|cx| crate::configs_tab::ConfigsTab::new(store.clone(), window, cx));
         let p_files = cx.new(|cx| panel_tabs::files::FilesTab::new(store.clone(), window, cx));
-        let mods_table = cx.new(|cx| crate::addons::AddonsView::new(store.clone(), window, cx));
+        let mods_table = cx.new(|cx| match dock {
+            Some(peek) => crate::addons::AddonsView::with_peek(store.clone(), peek, window, cx),
+            None => crate::addons::AddonsView::new(store.clone(), window, cx),
+        });
+        // One panel for a mod's page, whichever tab opens it.
         let peek = mods_table.read(cx).peek().clone();
+        sync.update(cx, |p, _| p.set_peek(peek.clone()));
         let mut subs = subs;
         subs.push(crate::browse::observe_peek(&peek, cx, |_, cx| cx.notify()));
         // The open tab's view is cached; the page around it isn't (its hero
@@ -1424,7 +1458,9 @@ impl ServersView {
             }
             crate::content::ContentEvent::OpenFiles(rel) => this.open_files_at(rel.clone(), window, cx),
         }));
-        let dp_table = cx.new(|cx| crate::addons::AddonsView::new(store.clone(), window, cx));
+        let dp_table = cx.new(|cx| crate::addons::AddonsView::with_peek(store.clone(), peek.clone(), window, cx));
+        let logos = mods_table.read(cx).logos().clone();
+        peek.update(cx, |p, _| p.set_logos(logos));
         subs.push(cx.subscribe(&dp_table, |_, _, e: &crate::addons::AddonsEvent, cx| {
             use crate::addons::AddonsEvent as E;
             match e {
@@ -1446,6 +1482,8 @@ impl ServersView {
         let p_settings = Self::new_settings(&store, &control, window, cx);
         let mut v = Self {
             store,
+            embedded,
+            open: false,
             list_panel: widgets::SidePanel::new(LIST_PANEL),
             pack_desc,
             picked: None,
@@ -1477,7 +1515,7 @@ impl ServersView {
             page_peek: false,
             target: None,
             p_shown: None,
-            tab: 0,
+            tab: if embedded { TAB_SYNC } else { TAB_OVERVIEW },
             sync_away: false,
             pack_open: false,
             icons: HashMap::new(),
@@ -1495,7 +1533,92 @@ impl ServersView {
         v
     }
 
+    /// The comparison with the pack, the server's control and its crash, for
+    /// the instance's header above this page.
+    pub(crate) fn sync(&self) -> &Entity<SyncPanel> {
+        &self.sync
+    }
+
+    pub(crate) fn control(&self) -> &Entity<ServerControl> {
+        &self.control
+    }
+
+    pub(crate) fn strip(&self) -> &Entity<crate::server_crash::CrashStrip> {
+        &self.strip
+    }
+
+    /// The instance's Server tab opened on the server in `root`: on Sync,
+    /// compared again.
+    pub(crate) fn embed(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let same = self.picked.as_ref() == Some(&root);
+        if same && self.open {
+            if self.tab == TAB_SYNC {
+                self.sync.update(cx, |p, cx| p.show(root, cx));
+            }
+        } else if same {
+            // The instance's header may have asked about another server since.
+            self.control.update(cx, |c, cx| c.show(root, cx));
+            self.set_tab(TAB_SYNC, cx);
+        } else {
+            self.picked = None;
+            self.set_tab(TAB_SYNC, cx);
+            self.pick(root, cx);
+        }
+        self.opened(cx);
+    }
+
+    /// The pack's shown server is another one now (paired just now, picked in
+    /// the strip above): the same tab, on that server.
+    pub(crate) fn follow(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        if !self.open {
+            self.embed(root, cx);
+        } else if self.picked.as_ref() != Some(&root) {
+            self.pick(root, cx);
+        }
+    }
+
+    fn opened(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.sync_away = false;
+        self.control.update(cx, |c, cx| c.set_active(true, cx));
+    }
+
+    /// The instance shows another of its tabs.
+    pub(crate) fn closed(&mut self, cx: &mut Context<Self>) {
+        self.hidden(cx);
+        self.open = false;
+    }
+
+    /// The room (rem) the instance's page has for this one.
+    pub(crate) fn set_room(&mut self, room: f32, list_open: bool, cx: &mut Context<Self>) {
+        if self.detail_w != room {
+            self.detail_w = room;
+            cx.notify();
+        }
+        self.fit_tabs(list_open, cx);
+    }
+
+    /// Passes the page's room on to the views that lay themselves out by it.
+    /// They are cached: a new room draws them again.
+    fn fit_tabs(&mut self, list_open: bool, cx: &mut Context<Self>) {
+        let room = self.detail_w;
+        self.sync.update(cx, |p, cx| {
+            if p.room != Some(room) {
+                p.room = Some(room);
+                cx.notify();
+            }
+        });
+        self.mods_table.update(cx, |a, _| {
+            a.room = Some(room);
+            a.list_open = list_open;
+        });
+    }
+
     fn ensure_pick(&mut self, cx: &mut Context<Self>) {
+        // An instance's page says which server.
+        if self.embedded {
+            return;
+        }
         let first = self
             .store
             .read(cx)
@@ -1603,6 +1726,10 @@ impl ServersView {
     }
 
     pub(crate) fn pick(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        // A mod's page opened from the other server's Sync or Data packs.
+        if self.picked.as_ref().is_some_and(|p| *p != root) && (self.embedded || matches!(self.tab, TAB_SYNC | TAB_DATAPACKS)) {
+            self.drop_peek(cx);
+        }
         self.picked = Some(root.clone());
         self.page_peek = false;
         self.retarget(cx);
@@ -1619,12 +1746,24 @@ impl ServersView {
         cx.notify();
     }
 
+    /// Closes the mod's page: what opened it isn't on screen any more.
+    fn drop_peek(&mut self, cx: &mut Context<Self>) {
+        let peek = self.mods_table.read(cx).peek().clone();
+        if peek.read(cx).is_open() {
+            peek.update(cx, |p, cx| p.dismiss_peek(cx));
+        }
+    }
+
     /// Shows one of the server's tabs: the console polls only on its own,
     /// and Sync compares again each time it opens.
     pub(crate) fn set_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
         let was = self.tab;
         if was != tab {
-            crate::hero_drift::kick(1., (tab as i32 - was as i32).signum() as f32);
+            let at = |t: usize| TABS.iter().position(|x| *x == t).unwrap_or(0) as i32;
+            crate::hero_drift::kick(1., (at(tab) - at(was)).signum() as f32);
+            if self.embedded || [was, tab].iter().any(|t| matches!(*t, TAB_SYNC | TAB_DATAPACKS)) {
+                self.drop_peek(cx);
+            }
         }
         self.tab = tab;
         self.control.update(cx, |c, cx| c.set_console_open(tab == TAB_CONSOLE, cx));
@@ -1647,8 +1786,6 @@ impl ServersView {
             if let Some(r) = self.picked.clone() {
                 self.sync.update(cx, |p, cx| p.show(r, cx));
             }
-        } else if was == TAB_SYNC {
-            self.sync.update(cx, |p, cx| p.hidden(cx));
         }
         if let Some(r) = self.picked.clone() {
             self.strip.update(cx, |s, cx| s.refresh(r, cx));
@@ -1666,19 +1803,8 @@ impl ServersView {
         cx.notify();
     }
 
-    /// Logs & crashes of server `root`, on crash report `rel`.
-    pub(crate) fn open_logs(&mut self, root: PathBuf, rel: Option<String>, cx: &mut Context<Self>) {
-        if self.picked.as_ref() != Some(&root) {
-            self.picked = Some(root.clone());
-            self.retarget(cx);
-            self.scan(root.clone(), false, cx);
-            self.control.update(cx, |c, cx| c.show(root, cx));
-        }
-        self.see_crash(rel, cx);
-    }
-
     /// "See why" on the crash notice: Logs & crashes, on that report.
-    fn see_crash(&mut self, rel: Option<String>, cx: &mut Context<Self>) {
+    pub(crate) fn see_crash(&mut self, rel: Option<String>, cx: &mut Context<Self>) {
         self.set_tab(TAB_LOGS, cx);
         if let Some(root) = self.picked.clone() {
             self.logs.update(cx, |v, cx| {
@@ -1701,7 +1827,7 @@ impl ServersView {
         self.set_tab(TAB_SYNC, cx);
     }
 
-    /// The page went out of view: the Sync tab's polls slow down.
+    /// The page went out of view: its polls slow down.
     pub(crate) fn hidden(&mut self, cx: &mut Context<Self>) {
         // Players' pings refresh only while the tab is on screen.
         self.p_players.update(cx, |v, _| v.pause());
@@ -1709,10 +1835,7 @@ impl ServersView {
         if matches!(self.tab, TAB_PLAYERS | TAB_SETTINGS) {
             self.p_shown = None;
         }
-        if self.tab == TAB_SYNC {
-            self.sync.update(cx, |p, cx| p.hidden(cx));
-            self.sync_away = true;
-        }
+        self.sync_away = self.tab == TAB_SYNC;
         // Back in view, drawing the tab starts it again.
         if self.tab == TAB_LOGS {
             self.logs.update(cx, |v, cx| v.hidden(cx));
@@ -1762,7 +1885,7 @@ impl ServersView {
         let cache = hopper::paths::dirs().map(|d| d.cache_dir().join("server-icons"));
         let mut fetch = Vec::new();
         let mut logos = Vec::new();
-        for srv in store.servers() {
+        for srv in store.servers().iter().filter(|s| !self.embedded || self.picked.as_ref() == Some(&s.root)) {
             if let Some(u) = store.paired(srv).and_then(|i| i.icon.clone())
                 && store.image(&u).is_none()
             {
@@ -2131,12 +2254,17 @@ impl ServersView {
         ours
     }
 
-    /// The Mods table's project page, while it's open on the Mods tab, or
+    /// A mod's page to dock beside this one: from a tab that lists mods, or
     /// one opened from another tab.
     fn mods_peek(&self, cx: &App) -> Option<Entity<crate::browse::BrowseView>> {
         let p = self.mods_table.read(cx).peek().clone();
-        let mods = self.tab == TAB_MODS && self.mods_shown.is_some() && self.mods_shown == self.picked;
-        ((mods || self.page_peek) && p.read(cx).is_open()).then_some(p)
+        let lists = match self.tab {
+            TAB_MODS => self.mods_shown.is_some() && self.mods_shown == self.picked,
+            TAB_SYNC | TAB_DATAPACKS => true,
+            _ => false,
+        };
+        // Embedded, the instance's page docks it.
+        (!self.embedded && (lists || self.page_peek) && p.read(cx).is_open()).then_some(p)
     }
 
     fn scan(&mut self, root: PathBuf, again: bool, cx: &mut Context<Self>) {
@@ -2230,10 +2358,10 @@ impl ServersView {
             .collect()
     }
 
-    /// The server's own problems, for the chip beside the run state pill
-    /// (and again for the chip's popover, each time it draws): the crash (not
-    /// on Logs & crashes, which shows it in full) and a stuck start.
-    fn run_notices(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
+    /// Everything the server has to say, once each: its crash (not on Logs &
+    /// crashes, which shows it in full), a stuck start, a restart its changes
+    /// wait for, what its control found and the Mods table's.
+    fn page_notices(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
         let mut notices: Vec<crate::notice_slot::Notice> = Vec::new();
         if self.tab != TAB_LOGS {
             let up = crate::rigsync::server_online(self.store.read(cx), Some(self.control.read(cx)), root);
@@ -2245,70 +2373,43 @@ impl ServersView {
         notices.extend(crate::stuck::server_stuck_bar(&self.store, root, pstats.as_ref(), &self.control, move |rel, _, cx| {
             view.update(cx, |this, cx| this.see_crash(rel, cx)).ok();
         }, cx));
-        notices
-    }
-
-    /// The chip beside the run state pill: red "Crashed" or "Looks stuck ·
-    /// N min"; its notice's buttons are on its strip in the dock. None when
-    /// the pill itself says Crashed (a click on it finds the strip).
-    fn run_chip(&self, root: &std::path::Path, notices: &[crate::notice_slot::Notice], cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
-        let crashed = notices.iter().any(|n| n.id == "srv-crash");
-        if crashed && server_state::look(self.store.read(cx), root, cx).kind == Kind::Crashed {
-            return None;
+        if self.sync.read(cx).server() == Some(root) {
+            notices.extend(self.sync.read(cx).restart_notice(cx));
         }
-        let minutes = server_state::stats_now(self.store.read(cx), root, cx)
-            .and_then(|s| s.stuck.as_ref())
-            .and_then(|r| hopper::syncchip::stuck_minutes(&r.headline));
-        let problem = if crashed { hopper::syncchip::RunProblem::Crashed } else { hopper::syncchip::RunProblem::Stuck { minutes } };
-        let key = format!("server:{}", root.display());
-        crate::notice_slot::run_chip(&key, &key, problem, notices)
-    }
-
-    /// Every other notice the server has, for its "Needs you" chip (and again
-    /// for the chip's popover, each time it draws): the Mods table's.
-    fn page_notices(&self, root: &std::path::Path, cx: &mut Context<Self>) -> Vec<crate::notice_slot::Notice> {
-        let mut notices: Vec<_> = self.control.update(cx, |c, cx| c.moved_notice(root, cx)).into_iter().collect();
+        notices.extend(self.control.update(cx, |c, cx| c.moved_notice(root, cx)));
         notices.extend(self.control.update(cx, |c, cx| c.world_notice(root, cx)));
         notices.extend(self.mods_table.update(cx, |a, cx| a.notices(root, cx)));
         notices
     }
 
     fn detail(&self, s: &ServerInfo, art: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // The sync chip with the server's pack (every tab; the Sync tab's
-        // own `show` takes over when it opens).
+        // At most two chips: how the server compares with its pack, and
+        // "Needs you", which sums up the notices docked under the tab (a
+        // click on it flashes them). The state pill says a crash itself.
         let paired = self.store.read(cx).server_tools() && self.store.read(cx).paired(s).is_some();
         let made_up = self.store.read(cx).sync_chip_preview.clone();
-        let chips: Vec<crate::sync_chip::Chip> = if let Some(name) = made_up {
-            crate::sync_chip::preview(&name).into_iter().filter_map(|c| crate::sync_chip::settled(c, window, cx)).collect()
+        let mut chips: Vec<crate::sync_chip::Chip> = if let Some(name) = &made_up {
+            crate::sync_chip::preview(name).into_iter().filter_map(|c| crate::sync_chip::settled(c, window, cx)).collect()
         } else if paired {
             if self.sync.read(cx).server() != Some(s.root.as_path()) {
                 self.sync.update(cx, |p, cx| p.quiet(s.root.clone(), cx));
             }
-            // The server's sync chip, then Restart to load while it runs.
-            let sync = self.sync.update(cx, |p, cx| p.chip(true, cx)).and_then(|c| crate::sync_chip::settled(c, window, cx));
-            let restart = self.sync.update(cx, |p, cx| p.restart_chip(cx));
-            sync.into_iter().chain(restart).collect()
+            self.sync.update(cx, |p, cx| p.chip(true, cx)).and_then(|c| crate::sync_chip::settled(c, window, cx)).into_iter().collect()
         } else {
             Vec::new()
         };
-        // The page's notices are strips docked under the tab's content. Every
-        // notice the server has that no other chip says is summed up after
-        // the sync chip in "Needs you" (see `page_notices`); the run state's
-        // problem comes first, the chip after its pill. A click on either
-        // flashes its strip.
-        let mut chips = chips;
         let mut dock = None;
-        // The crash strip the state pill leads to, by its dock.
+        // The crash notice the state pill leads to, by its dock.
         let mut crash_strip = None;
-        if self.store.read(cx).sync_chip_preview.is_none() {
+        if made_up.is_none() {
             let dock_key = format!("server:{}", s.root.display());
-            let run_notices = self.run_notices(&s.root, cx);
-            let page_notices = self.page_notices(&s.root, cx);
-            let at = chips.iter().take_while(|c| c.look.source.is_sync()).count();
-            chips.splice(at..at, crate::notice_slot::chip(&dock_key, &page_notices));
-            chips.splice(0..0, self.run_chip(&s.root, &run_notices, cx));
-            crash_strip = run_notices.iter().any(|n| n.id == "srv-crash").then(|| dock_key.clone());
-            dock = crate::notice_slot::dock(&dock_key, run_notices.into_iter().chain(page_notices).collect(), window, cx);
+            let mut notices = self.page_notices(&s.root, cx);
+            let crash = notices.iter().position(|n| n.id == "srv-crash");
+            let said = server_state::look(self.store.read(cx), &s.root, cx).kind == Kind::Crashed;
+            let crash_notice = crash.filter(|_| said).map(|i| notices.remove(i));
+            chips.extend(crate::notice_slot::chip(&dock_key, &notices));
+            crash_strip = crash_notice.is_some().then(|| dock_key.clone());
+            dock = crate::notice_slot::dock(&dock_key, crash_notice.into_iter().chain(notices).collect(), window, cx);
         }
         // The paired pack's page, for the Overview.
         let pack_id = self
@@ -2329,13 +2430,14 @@ impl ServersView {
         let pstats = server_state::stats_now(store, &s.root, cx).cloned();
         let paired = store.paired(s).cloned();
         let remote = s.remote.is_some();
-        let also = remote && (store.also_in_folder(s) || !matches!(s.manager, Manager::Unknown));
+        let also = (remote && (store.also_in_folder(s) || !matches!(s.manager, Manager::Unknown)))
+            .then_some(if matches!(s.manager, Manager::Mcss) { "MCSS" } else { "Crafty" });
         let manager = match s.manager {
-            _ if store.is_hosted(&s.root) => "Hopper, on this PC",
-            _ if remote => "Hopper Server",
-            Manager::Crafty => "Crafty",
-            Manager::Mcss => "MCSS",
-            Manager::Unknown => "Unknown",
+            _ if store.is_hosted(&s.root) => Some("Hopper, on this PC"),
+            _ if remote => Some("Hopper Server"),
+            Manager::Crafty => Some("Crafty"),
+            Manager::Mcss => Some("MCSS"),
+            Manager::Unknown => None,
         };
         let mut info = DescriptionList::horizontal()
             .columns(2)
@@ -2369,8 +2471,10 @@ impl ServersView {
             .map(|p| p.version.trim().to_string())
             .filter(|v| v.starts_with("1."))
             .or(loader_mc);
+        if let Some(m) = manager {
+            info = info.item("Managed by", m, 1);
+        }
         let mut info = info
-            .item("Managed by", manager, 1)
             .item("Loader", loader_label.clone().unwrap_or("Unknown".into()), 1)
             .item("Java", s.java.clone().unwrap_or("Unknown".into()), 1)
             .item(
@@ -2389,14 +2493,9 @@ impl ServersView {
         }
         let mut pack_version = None;
         if let Some(inst) = &paired {
-            let ok = s.loader.as_deref() == Some(inst.loader.replace('-', " ").as_str());
             info = info.item(
                 "Pack loader",
-                format!(
-                    "{}{}",
-                    crate::store::loader_label(&inst.loader),
-                    if ok { " (matches)" } else { " (differs)" }
-                ),
+                format!("{}{}", crate::store::loader_label(&inst.loader), loader_note(s.loader.as_deref(), &inst.loader)),
                 1,
             );
             // The server's own version: the instance updates first and the
@@ -2478,48 +2577,47 @@ impl ServersView {
             None => self.rows().len(),
         };
         let theme = cx.theme().clone();
-        // The header: like an instance's, with the server's picture.
+        // The state pill: the one word for how the server is; the rest about
+        // who runs it is on hover. A click shows the crash, else pings again.
         let light = look.color(cx);
-        let state = widgets::pill(look.full(), light, true);
-        let state = match crash_strip.filter(|_| look.kind == Kind::Crashed) {
-            Some(dock_key) => state
-                .id("server-state")
-                .clickable(cx)
-                .hover(move |st| st.bg(light.opacity(0.2)))
-                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Show what happened").build(window, cx))
-                .on_click(move |_, _, cx| crate::notice_slot::flash(&dock_key, Some("srv-crash"), false, cx))
-                .into_any_element(),
-            None => state.into_any_element(),
+        let crash_strip = crash_strip.filter(|_| look.kind == Kind::Crashed);
+        let can_ping = look.kind.worth_a_ping(pstats.is_some()) && self.store.read(cx).pingable(&server);
+        let ping = can_ping.then(|| {
+            let st = self.store.read(cx);
+            match st.status(&server.root) {
+                _ if st.pinging(&server.root) => "Pinging…".to_string(),
+                None => "Not pinged yet".to_string(),
+                Some(p) => p.ms().map_or("It didn't answer the last ping".to_string(), |ms| format!("{} ping", ping_text(ms))),
+            }
+        });
+        let click = if crash_strip.is_some() {
+            Some("Click to see what happened")
+        } else {
+            can_ping.then_some("Click to ping it again")
         };
-        let mut pill_names: Vec<SharedString> = vec![look.full().into(), manager.into()];
-        let mut pills: Vec<AnyElement> = vec![
-            state,
-            widgets::pill(manager, theme.muted_foreground, false).into_any_element(),
-        ];
-        if also {
-            pill_names.push(if matches!(s.manager, Manager::Mcss) { "Also in MCSS" } else { "Also in Crafty" }.into());
-            pills.push(
-                widgets::pill(
-                    if matches!(s.manager, Manager::Mcss) { "Also in MCSS" } else { "Also in Crafty" },
-                    theme.muted_foreground,
-                    false,
-                )
-                .into_any_element(),
-            );
-        }
-        // A server that is stopped or still starting won't answer a ping: no
-        // chip that can only say so. A ping that failed is a problem, so it goes first:
-        // the pills fold from the end into "+N" and the first one never
-        // folds, so the problem stays visible at any width.
-        if look.kind.worth_a_ping(pstats.is_some()) && self.store.read(cx).pingable(&server) {
-            let said = look.kind == Kind::Offline;
-            let failed = !said
-                && !self.store.read(cx).pinging(&server.root)
-                && self.store.read(cx).status(&server.root).is_some_and(|st| st.ms().is_none());
-            let at = if failed { 0 } else { pills.len() };
-            pill_names.insert(at, if failed { "Didn't answer" } else { "Ping" }.into());
-            pills.insert(at, ping_pill(&self.store, &server, said, cx));
-        }
+        let tip: SharedString = state_tip(manager, also, ping.as_deref(), click).into();
+        let state = widgets::pill(look.full(), light, true)
+            .id("server-state")
+            .when(!tip.is_empty(), |d| {
+                d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .when(click.is_some(), |d| d.clickable(cx).hover(move |st| st.bg(light.opacity(0.2))))
+            .map(|d| match crash_strip {
+                Some(dock_key) => d.on_click(move |_, _, cx| crate::notice_slot::flash(&dock_key, Some("srv-crash"), false, cx)),
+                None if can_ping => {
+                    let (store, srv) = (self.store.clone(), server.clone());
+                    d.on_click(move |_, _, cx| {
+                        if !store.read(cx).pinging(&srv.root) {
+                            store.update(cx, |s, cx| {
+                                s.ping(&srv);
+                                cx.notify();
+                            })
+                        }
+                    })
+                }
+                None => d,
+            })
+            .into_any_element();
         let fact_texts: Vec<String> = [
             minecraft.as_ref().map(|v| format!("Minecraft {v}")),
             loader_label.as_ref().map(|l| l.to_string()),
@@ -2591,101 +2689,158 @@ impl ServersView {
         }
         stats.truncate(crate::library::hero_room(self.detail_w));
         let blur = art.as_ref().and_then(|a| self.blurs.get(a).cloned().flatten());
+        // The actions, the main one last at the far right, as on an instance.
+        let steps = if self.embedded { ROW_STEPS } else { PAGE_STEPS };
         let lv = self.hero_actions.level();
-        let mut key_parts: Vec<String> = Vec::new();
-        let open = {
-            // How this PC reaches the panel, as the panel sees it (the web
-            // panel's status bar says the same).
-            let via = pstats.as_ref().and_then(|p| p.via).filter(|_| remote);
+        let keep = |s: Step| keeps(steps, lv, s);
+        // Past the last level nothing gets smaller: the row wraps.
+        let last = lv > steps.len();
+        let small = self.embedded;
+        // How this PC reaches the panel, as the panel sees it (the web
+        // panel's status bar says the same).
+        let via = pstats.as_ref().and_then(|p| p.via).filter(|_| remote);
+        let (word, open_icon) = if remote { ("Open in browser", IconName::ExternalLink) } else { ("Folder", IconName::FolderOpen) };
+        let history = self.history_button(cx);
+        let mut folded: Vec<crate::server_control::MenuAction> = Vec::new();
+        let mut actions = h_flex()
+            // The status note gives way first (cut short, whole on hover).
+            .map(|r| if last { r.flex_shrink(1.).min_w_0().flex_wrap().justify_end() } else { r.flex_none().flex_nowrap() })
+            .gap_2();
+        if keep(Step::Fold) {
+            if let Some(h) = &history {
+                h.update(cx, |b, cx| b.set_labeled(keep(Step::HistoryWord), cx));
+            }
+            actions = actions.children(history);
+        } else {
+            folded.extend(history.map(|h| crate::server_control::MenuAction {
+                icon: IconName::RotateCcwClock,
+                label: "History".into(),
+                run: Rc::new(move |window, cx| h.update(cx, |b, cx| b.open(window, cx))),
+            }));
+            let root = root.clone();
+            folded.push(crate::server_control::MenuAction {
+                icon: open_icon.clone(),
+                label: word.into(),
+                run: Rc::new(move |_, _| crate::store::open_path(&root)),
+            });
+        }
+        actions = actions.child(self.control.update(cx, |c, cx| c.more_button(folded, cx)));
+        if keep(Step::Fold) {
             let tls = s.remote.as_ref().is_some_and(|r| r.base.starts_with("https:"));
-            let word = if remote { "Open in browser" } else { "Folder" };
-            key_parts.push(format!("{word}{via:?}"));
-            let b = Button::new("open-server")
+            let shown = via.filter(|_| keep(Step::Via));
+            let how = via.map(|v| {
+                format!(
+                    "{} · {}",
+                    match v {
+                        "LAN" => "The panel is on your network",
+                        "Tailscale" => "The panel is reached over Tailscale",
+                        "Local" => "The panel is on this PC",
+                        _ => "The panel is reached over the internet",
+                    },
+                    if tls { "encrypted" } else { "not encrypted (http)" }
+                )
+            });
+            let open = Button::new("open-server")
                 .outline()
-                .icon(if remote { IconName::ExternalLink } else { IconName::FolderOpen })
-                // Narrow: without how it's reached, then the icon alone.
-                .map(|b| match (lv, via) {
-                    (0, Some(v)) => b.label(format!("{word} · {v}")),
-                    (0 | 1, _) => b.label(word),
-                    _ => b.when(via.is_none(), |b| b.tooltip(word)),
+                .map(|b| if small { b.small() } else { b })
+                .icon(open_icon)
+                .map(|b| match (keep(Step::OpenWord), shown, how) {
+                    (true, Some(v), Some(how)) => b
+                        .label(format!("{word} · {v}"))
+                        .when(tls, |b| b.child(Icon::new(IconName::Lock).xsmall().text_color(theme.muted_foreground)))
+                        .tooltip(how),
+                    (true, ..) => b.label(word),
+                    (false, _, Some(how)) => b.tooltip(format!("{word}. {how}")),
+                    (false, ..) => b.tooltip(word),
                 })
                 .on_click(move |_, _, _| crate::store::open_path(&root));
-            let via = via.filter(|_| lv == 0 || lv >= 2);
-            match via {
-                Some(v) => b
-                    .when(tls, |b| b.child(Icon::new(IconName::Lock).xsmall().text_color(theme.muted_foreground)))
-                    .tooltip(format!(
-                        "{} · {}",
-                        match v {
-                            "LAN" => "The panel is on your network",
-                            "Tailscale" => "The panel is reached over Tailscale",
-                            "Local" => "The panel is on this PC",
-                            _ => "The panel is reached over the internet",
-                        },
-                        if tls { "encrypted" } else { "not encrypted (http)" }
-                    )),
-                None => b,
-            }
-        };
-        let actions = h_flex()
-            // At the last level the row takes the room it's given: the
-            // status note gives way first (cut short, whole on hover).
-            .map(|r| if lv > HEADER_FIT_MAX { r.flex_shrink(1.).min_w_0() } else { r.flex_none() })
-            // Past the last level a button that has no room drops to a second
-            // line rather than being cut off at the edge.
-            .map(|r| if lv > HEADER_FIT_MAX { r.flex_wrap().justify_end() } else { r.flex_nowrap() })
-            .gap_2()
-            .child(self.control.update(cx, |c, cx| if lv >= 3 { c.controls_hero_compact(cx) } else { c.controls_hero(cx) }))
             // flex_none: only the status note may shrink; a squeezed button
             // would draw over its neighbour.
-            .child(div().flex_none().child(open))
-            .children(self.history_button(cx))
-            .children(self.control.update(cx, |c, cx| c.more_button(cx)));
-        // Past Overview the hero folds to one row: the tab's content gets the room.
-        let render_hero = crate::hero::render; // one header on every tab, so it does not jump
-        let header = render_hero(
-            crate::hero::Hero {
-                change_art: crate::icon_pick::server_can_change(self.store.read(cx), &s.root).then(|| {
-                    let (store, root) = (self.store.clone(), s.root.clone());
-                    Box::new(move |window: &mut Window, cx: &mut App| crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx))
-                        as Box<dyn Fn(&mut Window, &mut App)>
-                }),
-                title_el: None,
-                art,
-                blur,
-                no_art: letter_tile(&s.name, rems(2.25)).into_any_element(),
-                pills,
-                chips,
-                title: s.name.clone().into(),
-                facts,
-                summary: motd,
-                stats,
-                actions,
-                inline_actions: false,
-                title_extra: None,
-                fit: Some(crate::hero::HeroFit {
-                    pills: self.hero_pills.clone(),
-                    pill_names,
-                    actions: self.hero_actions.clone(),
-                    stats: self.hero_stats.clone(),
-                    actions_max: HEADER_FIT_MAX,
-                    actions_key: widgets::fit_key(key_parts.iter().map(|s| s.as_str())),
-                    facts: fact_texts,
-                    view: cx.entity_id(),
-                }),
-            },
-            cx,
-        );
+            actions = actions.child(div().flex_none().child(open));
+        }
+        let start = self.sync.update(cx, |p, cx| if p.server() == Some(s.root.as_path()) { p.start_first(cx) } else { None });
+        let split = start.is_some();
+        let buttons = crate::server_control::Buttons { small, icons: !keep(Step::ControlWords), start };
+        actions = actions.children(self.control.update(cx, |c, cx| c.controls(buttons, cx)));
+        let actions_key = [format!("{word}{via:?}{split}{}", look.full())];
+        let header = if self.embedded {
+            let chip_form = if !keep(Step::ChipIcons) {
+                hopper::syncchip::Form::Icon
+            } else if !keep(Step::ChipWords) {
+                hopper::syncchip::Form::Short
+            } else {
+                hopper::syncchip::Form::Full
+            };
+            let address = addresses.first().cloned().filter(|_| keep(Step::Address));
+            let key = widgets::fit_key(
+                actions_key
+                    .iter()
+                    .map(|s| s.as_str())
+                    .chain([s.name.as_str(), addresses.first().map_or("", |a| a.as_str())])
+                    .chain(chips.iter().flat_map(|c| [c.look.label.as_str(), c.look.short.as_str()])),
+            );
+            let row = h_flex()
+                .flex_grow(1.)
+                .gap_2()
+                .map(|r| if last { r.min_w_0().flex_wrap() } else { r })
+                .child(server_thumb(art.as_deref(), &s.name, rems(1.5), None, cx))
+                .child(
+                    div()
+                        .max_w(rems(18.))
+                        .map(|d| if last { d.flex_shrink(1.).min_w(rems(4.)) } else { d.flex_none() })
+                        .truncate()
+                        .font_semibold()
+                        .child(s.name.clone()),
+                )
+                .child(state)
+                .children(chips.iter().map(|c| crate::sync_chip::render(c, chip_form, cx)))
+                .children(address.map(|a| crate::hero::soft_fact(IconName::Globe, a, cx).flex_none().text_sm()))
+                .child(div().flex_1())
+                .child(actions);
+            div()
+                .flex_none()
+                .px_6()
+                .pb_1()
+                .child(self.hero_actions.wrap("server-row-fit", row, steps.len() + 1, key, cx.entity_id()))
+                .into_any_element()
+        } else {
+            crate::hero::render(
+                crate::hero::Hero {
+                    change_art: crate::icon_pick::server_can_change(self.store.read(cx), &s.root).then(|| {
+                        let (store, root) = (self.store.clone(), s.root.clone());
+                        Box::new(move |window: &mut Window, cx: &mut App| crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx))
+                            as Box<dyn Fn(&mut Window, &mut App)>
+                    }),
+                    title_el: None,
+                    art,
+                    blur,
+                    no_art: letter_tile(&s.name, rems(2.25)).into_any_element(),
+                    pills: vec![state],
+                    chips,
+                    title: s.name.clone().into(),
+                    facts,
+                    summary: motd,
+                    stats,
+                    actions,
+                    inline_actions: false,
+                    title_extra: None,
+                    fit: Some(crate::hero::HeroFit {
+                        pills: self.hero_pills.clone(),
+                        pill_names: vec![look.full().into()],
+                        actions: self.hero_actions.clone(),
+                        stats: self.hero_stats.clone(),
+                        actions_max: steps.len(),
+                        actions_key: widgets::fit_key(actions_key.iter().map(|s| s.as_str())),
+                        facts: fact_texts,
+                        view: cx.entity_id(),
+                    }),
+                },
+                cx,
+            )
+        };
         // At least SERVER_BODY_MIN tall: under it the page scrolls instead of
         // squeezing the tab's list to nothing (zoom 200 in a small window).
-        let body = v_flex()
-            .flex_1()
-            .min_h(rems(SERVER_BODY_MIN))
-            .px_6()
-            .pt_2()
-            .pb_5()
-            .map(|c| if self.tab == TAB_OVERVIEW { c.gap_5() } else { c.gap_3() })
-            .child({
+        let tabs = {
                 let codes = tabs_for(remote, self.store.read(cx).site_of(&s.root).is_some(), self.store.read(cx).is_hosted(&s.root));
                 let danger = cx.theme().danger;
                 let logs_dot = self.strip.read(cx).unseen_key().is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
@@ -2759,7 +2914,7 @@ impl ServersView {
                         view.update(cx, |this, cx| this.set_tab(code, cx));
                     })
                 });
-                self.tabs_fit.wrap(
+                let row = self.tabs_fit.wrap(
                     "server-tabs-fit",
                     h_flex()
                         .gap_2()
@@ -2768,9 +2923,24 @@ impl ServersView {
                     max,
                     key,
                     cx.entity_id(),
-                )
-            })
-
+                );
+                // One line from edge to edge, over the bar's own.
+                div()
+                    .relative()
+                    .flex_none()
+                    .px_6()
+                    .when(!self.embedded, |d| d.pt_2())
+                    .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(cx.theme().border))
+                    .child(row)
+        };
+        let body = v_flex()
+            .flex_1()
+            // Inside an instance its page does the scrolling.
+            .map(|c| if self.embedded { c.min_h_0() } else { c.min_h(rems(SERVER_BODY_MIN)) })
+            .px_6()
+            .pt_3()
+            .pb_5()
+            .gap_3()
             .when(self.tab == TAB_BACKUPS, |c| {
                 let running = pstats.as_ref().is_some_and(|p| p.running || p.starting) || self.store.read(cx).status(&s.root).is_some_and(|st| st.ms().is_some());
                 self.p_backups.update(cx, |v, cx| v.set_running(running, cx));
@@ -2805,7 +2975,7 @@ impl ServersView {
                         _ => crate::library::cached(self.p_settings.clone()),
                     },
                 };
-                c.child(div().flex_1().min_h_0().when(self.tab == TAB_MODS, |d| d.mx(rems(-MODS_INSET))).child(body))
+                c.child(div().flex_1().min_h_0().when(self.tab == TAB_MODS, |d| d.mx(rems(-INSET))).child(body))
             })
             .when(self.tab == TAB_OVERVIEW, |c| {
                 let players = self.control.update(cx, |ctl, cx| ctl.players_view(cx));
@@ -2896,7 +3066,7 @@ impl ServersView {
                     },
                 };
                 // The editor runs to the page's edges, as on an instance.
-                c.child(div().flex_1().min_h_0().mx(rems(-1.5)).mb(rems(-1.25)).child(body))
+                c.child(div().flex_1().min_h_0().mx(rems(-INSET)).mb(rems(-1.25)).child(body))
             })
             .when(self.tab == TAB_WORLDS, |c| {
                 let body: AnyElement = match (&self.target, self.world_target()) {
@@ -2905,11 +3075,11 @@ impl ServersView {
                     _ => widgets::skeleton_rows(4, rems(5.), cx).into_any_element(),
                 };
                 // The world cards run to the page's edges, as on an instance.
-                c.child(div().flex_1().min_h_0().mx(rems(-1.5)).child(body))
+                c.child(div().flex_1().min_h_0().mx(rems(-INSET)).child(body))
             })
             .when(self.tab == TAB_DATAPACKS, |c| {
                 let body = crate::library::cached(self.dp_table.clone());
-                c.child(div().flex_1().min_h_0().child(body))
+                c.child(div().flex_1().min_h_0().mx(rems(-INSET)).child(body))
             })
             .when(self.tab == TAB_LOGS, |c| {
                 let root = s.root.clone();
@@ -2959,7 +3129,7 @@ impl ServersView {
             })
             .when(self.tab == TAB_MODS && !remote && self.mods_table_for(s, cx), |c| {
                 let area = self.mods_area(s, cx);
-                c.child(div().flex_1().min_h_0().mx(rems(-MODS_INSET)).child(area))
+                c.child(div().flex_1().min_h_0().mx(rems(-INSET)).child(area))
             })
             .when(self.tab == TAB_MODS && !remote && !self.mods_table_for(s, cx), |c| c.child(
                 v_flex()
@@ -2994,13 +3164,16 @@ impl ServersView {
             // Not in `tab_view`: the page observes this panel, so telling it
             // of the page's changes would go round for ever.
             .when(self.tab == TAB_SYNC, |c| {
-                c.child(div().flex_1().min_h_0().child(crate::library::cached(self.sync.clone())))
+                c.child(div().flex_1().min_h_0().mx(rems(-INSET)).mb(rems(-1.25)).child(crate::library::cached(self.sync.clone())))
             });
         // The notices under the content, never over it.
+        if self.embedded {
+            return v_flex().size_full().child(header).child(tabs).child(body).children(dock).into_any_element();
+        }
         div()
             .id("server-detail-scroll")
             .size_full()
-            .child(v_flex().w_full().min_h_full().child(header).child(body).children(dock))
+            .child(v_flex().w_full().min_h_full().child(header).child(tabs).child(body).children(dock))
             .overflow_y_scrollbar()
             .into_any_element()
     }
@@ -3134,6 +3307,17 @@ impl ServersView {
 impl Render for ServersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _t = crate::frame_log::span("servers.render");
+        if self.embedded {
+            // The instance's page has the list, the dock and the room.
+            widgets::set_page_room(f32::from(window.rem_size()) * self.detail_w);
+            let Some(s) = self.picked.as_ref().and_then(|p| self.store.read(cx).server(p)).cloned() else {
+                return div().into_any_element();
+            };
+            let art = self.arts(cx).remove(&s.root);
+            self.show_panel_tab(window, cx);
+            self.show_mods_table(cx);
+            return self.detail(&s, art, window, cx);
+        }
         if !self.store.read(cx).server_tools() {
             return self.intro(cx);
         }
@@ -3168,14 +3352,8 @@ impl Render for ServersView {
         // docked mod page.
         let peek_w = docked.map_or(0.0, |p| p.read(cx).panel_width(window, cx));
         let room = window.viewport_size().width / window.rem_size() - layout.width - if overlay { 0.0 } else { peek_w };
-        // Its view is cached: a new room draws it again.
-        self.sync.update(cx, |p, cx| {
-            if p.room != Some(room) {
-                p.room = Some(room);
-                cx.notify();
-            }
-        });
         self.detail_w = room;
+        self.fit_tabs(!collapsed, cx);
         // The header, tabs and toolbars fit themselves to this in the same
         // frame, so they keep up with a dragged edge.
         widgets::set_page_room(f32::from(window.rem_size()) * room);
@@ -3245,10 +3423,6 @@ impl Render for ServersView {
         // A mod's page from the Mods table, docked beside the page.
         let peek = self.mods_peek(cx);
         let peek_w = peek.as_ref().map_or(0.0, |p| p.read(cx).panel_width(window, cx));
-        self.mods_table.update(cx, |a, _| {
-            a.room = Some(room);
-            a.list_open = !collapsed;
-        });
         let peek = peek.map(|p| {
             let d = div().w(rems(peek_w)).flex_none().h_full().child(p);
             if overlay { widgets::float_dock(d, peek_w, cx).into_any_element() } else { d.into_any_element() }
@@ -3263,5 +3437,69 @@ impl Render for ServersView {
             .child(div().flex_1().min_w_0().h_full().child(detail))
             .children(peek)
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, not `super::*`: that would bring GPUI's `test` macro in over the std one.
+    use super::{PAGE_STEPS, ROW_STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, keeps, loader_note, state_tip, tab_name, tabs_for};
+
+    #[test]
+    fn tabs_keep_one_order_whatever_the_server_can_do() {
+        let names: Vec<_> = tabs_for(true, false, false).into_iter().map(tab_name).collect();
+        assert_eq!(
+            names,
+            ["Overview", "Sync", "Console", "Logs & crashes", "Mods", "Configs", "Worlds", "Data packs", "Files", "Players", "Backups", "Schedule", "Settings"]
+        );
+        for (remote, site, hosted) in [(false, true, false), (false, false, true), (false, false, false)] {
+            let t = tabs_for(remote, site, hosted);
+            let at: Vec<_> = t.iter().map(|c| TABS.iter().position(|x| x == c).unwrap()).collect();
+            assert!(at.is_sorted(), "{t:?}");
+            assert_eq!(t[..3], [TAB_OVERVIEW, TAB_SYNC, TAB_CONSOLE]);
+        }
+    }
+
+    #[test]
+    fn a_server_only_has_the_tabs_it_can_answer() {
+        let site = tabs_for(false, true, false);
+        assert!(!site.contains(&TAB_WORLDS) && site.contains(&TAB_LOGS) && site.contains(&TAB_SETTINGS));
+        // Hopper carries a schedule out only for a server it runs.
+        assert!(tabs_for(false, false, true).contains(&TAB_SCHEDULE));
+        assert!(!tabs_for(false, false, false).contains(&TAB_SCHEDULE));
+    }
+
+    #[test]
+    fn a_header_gives_up_one_thing_a_level() {
+        for steps in [PAGE_STEPS, ROW_STEPS] {
+            assert!(steps.iter().all(|s| keeps(steps, 0, *s)));
+            for lv in 0..=steps.len() + 1 {
+                assert_eq!(steps.iter().filter(|s| !keeps(steps, lv, **s)).count(), lv.min(steps.len()));
+            }
+        }
+        // The word "History" outlives the one on Open in browser, and what
+        // the big header never drops it keeps.
+        assert!(keeps(PAGE_STEPS, 2, Step::HistoryWord) && !keeps(PAGE_STEPS, 2, Step::OpenWord));
+        assert!(keeps(PAGE_STEPS, 99, Step::Address));
+    }
+
+    #[test]
+    fn the_pack_loader_differs_only_when_both_are_known() {
+        assert_eq!(loader_note(Some("neoforge 21.1.1"), "neoforge-21.1.1"), " (matches)");
+        assert_eq!(loader_note(Some("neoforge 21.1.0"), "neoforge-21.1.1"), " (differs)");
+        assert_eq!(loader_note(None, "neoforge-21.1.1"), "");
+        assert_eq!(loader_note(Some(" "), "neoforge-21.1.1"), "");
+        assert_eq!(loader_note(Some("neoforge 21.1.0"), ""), "");
+    }
+
+    #[test]
+    fn the_state_pill_says_who_runs_it_and_its_ping() {
+        assert_eq!(
+            state_tip(Some("Hopper Server"), Some("Crafty"), Some("12 ms ping"), Some("Click to ping it again")),
+            "Managed by Hopper Server · Also in Crafty · 12 ms ping. Click to ping it again"
+        );
+        // An unknown manager isn't mentioned.
+        assert_eq!(state_tip(None, None, None, Some("Click to ping it again")), "Click to ping it again");
+        assert_eq!(state_tip(None, None, None, None), "");
     }
 }

@@ -115,7 +115,7 @@ fn server_name(t: &Target, store: &Entity<Store>, cx: &App) -> String {
 /// Asks the panel who this PC is there first: only its owner or a manager
 /// may take servers off it, and a paired PC is usually a device. Then
 /// either asks to remove, or says where to do it (as Delete server does).
-fn ask_remove(t: Target, store: Entity<Store>, name: String, window: &mut Window, cx: &mut App) {
+pub(crate) fn ask_remove(t: Target, store: Entity<Store>, name: String, window: &mut Window, cx: &mut App) {
     let handle = window.window_handle();
     let client = t.client.clone();
     let panel = store

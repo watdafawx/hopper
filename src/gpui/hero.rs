@@ -14,9 +14,6 @@ pub const HERO: f32 = 9.5;
 /// The pill row's height in rem (`widgets::pill`), kept free when the hero
 /// has no pill so it is the same height with and without one.
 const PILL_ROW: f32 = 1.375;
-/// The folded hero's height in rem (see [`render_compact`]).
-pub const HERO_COMPACT: f32 = 4.0;
-
 /// What a hero shows.
 pub struct Hero {
     /// The art, when there is a picture.
@@ -187,7 +184,10 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let glass = widgets::glass(cx);
     let dark = theme.mode.is_dark();
-    let taller = h.summary.is_some();
+    // Beside inline actions the summary hangs under the facts, inside the
+    // usual height: only one tab has it, and a taller hero there moved the
+    // tab row when another tab opened.
+    let taller = h.summary.is_some() && !h.inline_actions;
     let has_pills = !h.pills.is_empty() || !h.chips.is_empty();
     // The height never depends on what the hero holds right now: a pill or
     // a chip that comes and goes (Running, a sync chip) must not move the
@@ -389,6 +389,8 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
         .truncate()
         .child(h.title_el.unwrap_or_else(|| h.title.into_any_element()));
     let fitted_actions = |actions: Div| match &fit {
+        // Under the figures' box the buttons end where the box ends.
+        Some(f) if !inline => f.actions.wrap_end("hero-actions", actions, f.actions_max + 1, f.actions_key, f.view).into_any_element(),
         Some(f) => f.actions.wrap("hero-actions", actions, f.actions_max + 1, f.actions_key, f.view).into_any_element(),
         None => actions.into_any_element(),
     };
@@ -419,9 +421,9 @@ pub fn render(h: Hero, cx: &App) -> AnyElement {
     } else {
         (title.into_any_element(), Some(h.actions))
     };
-    // Inline, the block is centred in the hero's usual height and the
-    // summary hangs under it in the taller hero's extra room: the title's
-    // line, Play with it, is in the same place on every tab.
+    // Inline, the block is centred in the hero's height and the summary
+    // hangs under it: the title's line, Play with it, is in the same place
+    // on every tab.
     let summary = h.summary;
     let content = h_flex()
         .absolute()
@@ -546,84 +548,6 @@ fn backdrop(blur: Option<PathBuf>, fx: Option<AnyElement>, cx: &App) -> Div {
             linear_color_stop(base.opacity(side_a), 0.),
             linear_color_stop(base.opacity(0.), 0.7),
         )))
-}
-
-/// The hero folded to one row, for the tabs past Overview: the same art,
-/// name, state, facts, figures and actions, without the height. The
-/// summary line and all but the first pill (the state) are left out:
-/// Overview shows them.
-#[allow(dead_code)] // unused since every server tab shows the full header
-pub fn render_compact(h: Hero, cx: &App) -> AnyElement {
-    let fx = crate::hero_drift::backdrop(h.art.as_deref(), &format!("compact:{}", h.title), cx);
-    let theme = cx.theme();
-    let glass = widgets::glass(cx);
-    let dark = theme.mode.is_dark();
-    let art = div()
-        .flex_none()
-        .size(rems(2.5))
-        .rounded(theme.radius)
-        .overflow_hidden()
-        .bg(theme.muted)
-        .border_1()
-        .border_color(white().opacity(0.12))
-        .map(|d| match h.art.clone() {
-            Some(p) => d.child(img(crate::thumbs::source_in(crate::thumbs::Cat::Banner, &p, crate::thumbs::Want::Rems(rems(2.5)), cx)).size_full().rounded(theme.radius - px(1.)).object_fit(ObjectFit::Cover)),
-            None => d.flex().items_center().justify_center().child(h.no_art),
-        });
-    // Figures as one quiet line: "0/16 players · 20.0 TPS · 17.1 GB memory".
-    let stats = (!h.stats.is_empty()).then(|| {
-        h_flex()
-            .flex_none()
-            .gap_3()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .children(h.stats.into_iter().map(|(v, l)| {
-                h_flex()
-                    .gap_1()
-                    .child(div().font_weight(FontWeight::BOLD).text_color(theme.foreground).child(v))
-                    .child(l.to_lowercase())
-            }))
-    });
-    let content = h_flex()
-        .absolute()
-        .inset_0()
-        .items_center()
-        .gap_3()
-        .px_6()
-        .child(art)
-        .child(
-            div()
-                .flex_none()
-                .max_w(rems(18.))
-                .text_size(rems(1.15))
-                .font_weight(FontWeight::EXTRA_BOLD)
-                .truncate()
-                .child(h.title),
-        )
-        .child(h_flex().flex_none().gap_1p5().children(h.pills.into_iter().take(1)))
-        .child(h.facts.flex_1())
-        .children(stats)
-        .child(h.actions);
-    div()
-        .relative()
-        .flex_none()
-        .overflow_hidden()
-        .map(|d| {
-            if glass {
-                d.mx_3()
-                    .mt_3()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(white().opacity(if dark { 0.1 } else { 0.5 }))
-                    .bg(theme.foreground.opacity(0.03))
-            } else {
-                d.border_b_1().border_color(theme.border)
-            }
-        })
-        .child(backdrop(h.blur, fx, cx))
-        .child(content)
-        .h(rems(HERO_COMPACT))
-        .into_any_element()
 }
 
 #[cfg(test)]
