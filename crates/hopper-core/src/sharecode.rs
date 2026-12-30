@@ -1028,9 +1028,11 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
             }
         }
     }
-    // The whole count is known now: the files to get, and the mods from
-    // links that aren't here yet.
-    let to_get = files.iter().filter(|(p, _, _)| !kept(inst, &Who::Project(*p))).count();
+    // The whole count is known now: the files to get or switch off, and the
+    // mods from links that aren't here yet. Not the ones already in place: a
+    // follow of 280 mods that brings 7 new ones is an update of 7.
+    let work: Vec<bool> = files.iter().map(|&(p, f, on)| !kept(inst, &Who::Project(p)) && needs_work(inst, p, f, on)).collect();
+    let to_get = work.iter().filter(|w| **w).count();
     let bytes: u64 = files
         .iter()
         .filter(|(p, f, _)| !kept(inst, &Who::Project(*p)) && !inst.addons.iter().any(|a| a.project_id == *p && a.file_id == *f))
@@ -1050,7 +1052,7 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
     if to_get + from_links >= 2 || (to_get + from_links >= 1 && job.counting()) {
         job.expect(to_get + from_links, crate::jobs::Unit::Mods, bytes);
     }
-    for (project, file, enabled) in files.iter() {
+    for ((project, file, enabled), counted) in files.iter().zip(work) {
         job.check_cancelled()?;
         if kept(inst, &Who::Project(*project)) {
             continue;
@@ -1068,6 +1070,7 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
             crate::install::install_file_outcome(inst, *project, *file, None, job)
         };
         match &put {
+            _ if !counted => {}
             Err(_) => job.file_failed(),
             // A website-only file counts as waiting (see `Job::web_file`).
             Ok(crate::install::FileInstall::Pending(_)) => {}
@@ -1159,6 +1162,12 @@ pub fn apply_existing(inst: &mut Instance, share: &Share, prev: Option<&Share>, 
         }
     }
     inst.save()
+}
+
+/// Whether a code's file changes anything here: it isn't in, or it is and
+/// has to be switched off. (One off here stays off unless `back_on` says so.)
+fn needs_work(inst: &Instance, project: u64, file: u64, on: bool) -> bool {
+    !inst.addons.iter().any(|a| a.project_id == project && a.file_id == file && (on || !a.enabled))
 }
 
 /// Which mod an entry of a code is, to compare two codes of one pack.
@@ -1321,6 +1330,20 @@ mod tests {
         assert!(gone.is_empty() && back_on.is_empty());
         // Nothing to compare with: nothing changes beyond the code.
         assert_eq!(follow_changes(&[], &now), (Vec::new(), Vec::new()));
+    }
+
+    /// "257 / 291 mods" for an update that brought 7: the ones already here
+    /// were counted too.
+    #[test]
+    fn only_files_that_change_something_are_counted() {
+        let a = |project: u64, file: u64, enabled: bool| Addon { project_id: project, file_id: file, enabled, ..Default::default() };
+        let inst = Instance { addons: vec![a(1, 10, true), a(2, 20, false), a(3, 30, true), a(4, 40, true)], ..Default::default() };
+        assert!(!needs_work(&inst, 1, 10, true), "here and on");
+        assert!(!needs_work(&inst, 2, 20, false), "here and off, as in the code");
+        assert!(!needs_work(&inst, 2, 20, true), "off here stays off");
+        assert!(needs_work(&inst, 3, 30, false), "has to be switched off");
+        assert!(needs_work(&inst, 4, 41, true), "another file of a mod that's here");
+        assert!(needs_work(&inst, 5, 50, true), "new");
     }
 
     #[test]
