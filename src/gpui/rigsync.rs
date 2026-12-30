@@ -1551,6 +1551,7 @@ impl SyncPanel {
         }
         self.failed.clear();
         self.result = None;
+        self.history.update(cx, |h, cx| h.forget_errors(cx));
         self.carry = None;
         self.push = Some(Push::follow(Some(id), rows));
         self.ensure_ticker(cx);
@@ -4190,8 +4191,9 @@ impl Render for SyncPanel {
                     ))
                     .children(footer)
                     .children(slow)
-                    .children(result)
-                    .children(undo_errors)
+                    // Never squeezed off a short window: the list shrinks instead.
+                    .children(result.map(|r| div().flex_none().child(r)))
+                    .children(undo_errors.into_iter().map(|e| e.flex_none()))
                     .children(self.carry_notice(&server, cx))
                     .into_any_element()
             }
