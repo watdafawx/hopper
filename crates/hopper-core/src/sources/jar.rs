@@ -27,6 +27,7 @@ pub fn read(path: &std::path::Path) -> anyhow::Result<JarInfo> {
 pub fn read_from<R: Read + Seek>(r: R) -> anyhow::Result<JarInfo> {
     let mut zip = zip::ZipArchive::new(r)?;
     let mut info = JarInfo::default();
+    let (neo_service, forge_service) = hopper_crash::modjar::fml_services(&zip);
     let mut text = |name: &str| -> Option<String> {
         let mut f = zip.by_name(name).ok()?;
         let mut s = String::new();
@@ -54,14 +55,12 @@ pub fn read_from<R: Read + Seek>(r: R) -> anyhow::Result<JarInfo> {
     }
     // One jar for every loader: Forge and NeoForge also load a jar that has
     // no mods.toml when its manifest says `FMLModType` (lazyyyyy ships
-    // fabric.mod.json and that line only). Fabric metadata alone isn't a
-    // reason to refuse it.
+    // fabric.mod.json and that line only) or it brings a loader service.
+    // Fabric metadata alone isn't a reason to refuse it.
     let fml = text("META-INF/MANIFEST.MF").is_some_and(|m| m.lines().any(|l| l.trim_start().starts_with("FMLModType:")));
-    if fml {
-        for l in ["neoforge", "forge"] {
-            if !info.loaders.contains(&l) {
-                info.loaders.push(l);
-            }
+    for (l, service) in [("neoforge", neo_service), ("forge", forge_service)] {
+        if (fml || service) && !info.loaders.contains(&l) {
+            info.loaders.push(l);
         }
     }
     Ok(info)

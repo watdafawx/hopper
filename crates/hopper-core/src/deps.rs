@@ -1017,7 +1017,7 @@ fn blockers_in(mods_dir: &Path, loader: &str, game: &str, paths: &[PathBuf], upd
                     Some("isn't a valid NeoForge mod file here (made for a newer NeoForge: no modLoader)")
                 }
                 Some(_) => None,
-                None if j.meta.fml_mod_type => None,
+                None if j.meta.fml_without_toml => None,
                 None if j.meta.fabric && !connector => Some("is a Fabric mod, not a NeoForge one"),
                 None => None,
             };

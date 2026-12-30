@@ -170,8 +170,9 @@ pub struct Meta {
     pub fabric: bool,
     /// `META-INF/mods.toml` is there.
     pub mods_toml: bool,
-    /// The manifest marks it a library or language provider (`FMLModType`).
-    pub fml_mod_type: bool,
+    /// NeoForge loads it without a mods.toml: the manifest says `FMLModType`,
+    /// or it brings its own loader service.
+    pub fml_without_toml: bool,
 }
 
 /// What a fabric.mod.json says about the mod's ids and the mods it needs
@@ -199,6 +200,16 @@ pub fn read(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, name: &str) ->
     Some(s)
 }
 
+/// Which of (NeoForge, Forge) load this jar through a service file in
+/// META-INF/services. One jar for every loader can do that with no
+/// mods.toml at all (Argentum 2.x), beside its fabric.mod.json.
+pub fn fml_services(zip: &zip::ZipArchive<impl Read + std::io::Seek>) -> (bool, bool) {
+    let has = |prefix: &str| zip.file_names().any(|n| n.strip_prefix("META-INF/services/").is_some_and(|s| s.starts_with(prefix)));
+    // ModLauncher runs under Forge and NeoForge alike.
+    let both = has("cpw.mods.modlauncher.");
+    (both || has("net.neoforged.neoforgespi."), both || has("net.minecraftforge.forgespi."))
+}
+
 pub fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) -> JarInfo {
     let mut info = JarInfo::default();
     if let Some(text) = read(zip, "META-INF/neoforge.mods.toml") {
@@ -211,7 +222,8 @@ pub fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) 
     }
     info.meta.fabric = zip.by_name("fabric.mod.json").is_ok();
     info.meta.mods_toml = zip.by_name("META-INF/mods.toml").is_ok();
-    info.meta.fml_mod_type = ["META-INF/MANIFEST.MF", "META-INF/MANIFEST.mf"]
+    info.meta.fml_without_toml = fml_services(zip).0
+        || ["META-INF/MANIFEST.MF", "META-INF/MANIFEST.mf"]
         .iter()
         .filter_map(|m| read(zip, m))
         .any(|t| t.lines().any(|l| l.trim_start().starts_with("FMLModType:")));

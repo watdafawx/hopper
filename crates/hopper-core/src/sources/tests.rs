@@ -262,6 +262,25 @@ fn jar_for_every_loader_without_mods_toml() {
 }
 
 #[test]
+fn jar_for_every_loader_with_service_files() {
+    // Argentum 2.x: fabric.mod.json, and NeoForge and Forge start it from
+    // META-INF/services.
+    let both = jar_with(&[
+        ("fabric.mod.json", r#"{"id":"argentum"}"#),
+        ("META-INF/services/cpw.mods.modlauncher.api.ITransformationService", "a.Service"),
+        ("META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator", "a.Locator"),
+    ]);
+    let info = jar::read_from(both).unwrap();
+    for loader in ["neoforge", "forge", "fabric"] {
+        assert_eq!(jar::misfit(&info, "1.21.1", loader), None, "{loader}");
+    }
+    // A Java service that isn't a loader's doesn't count.
+    let fabric = jar_with(&[("fabric.mod.json", r#"{"id":"x"}"#), ("META-INF/services/java.util.spi.ToolProvider", "a.Tool")]);
+    let info = jar::read_from(fabric).unwrap();
+    assert!(jar::misfit(&info, "1.21.1", "neoforge").unwrap().contains("Fabric mod"));
+}
+
+#[test]
 fn jar_metadata() {
     let fabric = jar_with(&[(
         "fabric.mod.json",
