@@ -6,7 +6,7 @@ use crate::cross_origin_tests::{OWN, T, body, call, cookie_login, panel_with};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-fn panel() -> (T, crate::tls::Ca) {
+pub(crate) fn panel() -> (T, crate::tls::Ca) {
     let dir = std::env::temp_dir().join(format!("hopperd-pair-ca-{}-{}", std::process::id(), crate::auth::random_hex(4)));
     std::fs::create_dir_all(&dir).unwrap();
     let ca = crate::tls::load_or_create_ca(&dir, "panel").unwrap();
@@ -88,7 +88,7 @@ async fn a_new_hopper_pairs_with_a_new_panel() {
     assert_eq!(call("GET", "/api/v1/servers").bearer(&token).send(&t).await.0, StatusCode::OK);
 }
 
-async fn serve_tls(t: &T, ca: &crate::tls::Ca) -> std::net::SocketAddr {
+pub(crate) async fn serve_tls(t: &T, ca: &crate::tls::Ca) -> std::net::SocketAddr {
     let own: crate::tls::OwnCert = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
         crate::tls::issue(ca, &["localhost".into()], &["127.0.0.1".parse().unwrap()]).unwrap(),
     )));

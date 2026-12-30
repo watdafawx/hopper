@@ -2057,10 +2057,13 @@ impl Render for HistoryPanel {
         let empty = batches.is_empty();
         let cards = batches.into_iter().map(|(batch, list)| {
             let first = list[0].clone();
-            let all_undone = list.iter().all(|c| c.undone);
             let any_live = list.iter().any(|c| !c.undone);
-            let ids: Vec<u64> = list.iter().map(|c| c.id).collect();
-            let ids2 = ids.clone();
+            let any_undone = list.iter().any(|c| c.undone);
+            let ids: Vec<u64> = list.iter().filter(|c| !c.undone && c.blocked().is_none()).map(|c| c.id).collect();
+            // Why "Undo all" can't do anything, when it can't.
+            let why = ids.is_empty().then(|| list.iter().find(|c| !c.undone).and_then(|c| c.blocked())).flatten();
+            let all_undone = any_undone && ids.is_empty();
+            let ids2: Vec<u64> = list.iter().map(|c| c.id).collect();
             let open = self.open.contains(&batch) || list.len() <= 6;
             v_flex()
                 .gap_2()
@@ -2094,13 +2097,14 @@ impl Render for HistoryPanel {
                                     })),
                             )
                         })
-                        .when(any_live, |r| {
+                        .when(any_live && !all_undone, |r| {
                             r.child(
                                 Button::new(SharedString::from(format!("undoall:{batch}")))
                                     .xsmall()
                                     .outline()
                                     .label("Undo all")
-                                    .disabled(self.running)
+                                    .when_some(why, |b, why| b.tooltip(why))
+                                    .disabled(self.running || ids.is_empty())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.apply(ids.clone(), true, cx)
                                     })),
@@ -2128,7 +2132,7 @@ impl Render for HistoryPanel {
                             hopper::history::Action::Copied => widgets::chip(cx.theme().success).xsmall().child("Added"),
                             hopper::history::Action::Removed => widgets::chip(cx.theme().danger).xsmall().child("Removed"),
                         };
-                        let can_undo = ch.action == hopper::history::Action::Copied || ch.backup.is_some();
+                        let why = ch.blocked();
                         let id = ch.id;
                         h_flex()
                             .gap_3()
@@ -2155,8 +2159,8 @@ impl Render for HistoryPanel {
                                     .xsmall()
                                     .ghost()
                                     .label("Undo")
-                                    .tooltip(if can_undo { "Put back what was there" } else { "No backup was kept" })
-                                    .disabled(self.running || !can_undo)
+                                    .tooltip(why.unwrap_or("Put back what was there"))
+                                    .disabled(self.running || why.is_some())
                                     .on_click(cx.listener(move |this, _, _, cx| this.apply(vec![id], true, cx)))
                             })
                     }))
@@ -2180,7 +2184,11 @@ impl Render for HistoryPanel {
                 h_flex()
                     .gap_3()
                     .child(widgets::caption(
-                        "Every file Hopper copied or removed for this server. Undo puts back what was there before, from the backup taken at the time.",
+                        if hopper::hopperd::is_remote_root(&server) {
+                            "Every file Hopper copied or removed for this server. Undo puts back what was there before, from the server's trash."
+                        } else {
+                            "Every file Hopper copied or removed for this server. Undo puts back what was there before, from the backup taken at the time."
+                        },
                         cx,
                     ).flex_1())
                     .when(self.running, |r| r.child(Spinner::new().small()))

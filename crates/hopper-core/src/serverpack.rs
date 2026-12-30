@@ -147,9 +147,8 @@ fn annotate_with(
                 Some(Matcher::new(set))
             }
             Err(e) => {
-                out.note = Some(format!(
-                    "Server pack not read ({e:#}); using CurseForge's client tags."
-                ));
+                log::warn!("server pack not read: {e:#}");
+                out.note = Some("Couldn't read the server pack. Using CurseForge's tags instead.".into());
                 None
             }
         },
@@ -745,6 +744,8 @@ mod tests {
         // Nobody knows: it goes along, as before.
         assert_eq!(mods[2].wont_sync, None);
         assert_eq!(a.flagged, 1);
+        // No raw API error for the player.
+        assert_eq!(a.note.as_deref(), Some("Couldn't read the server pack. Using CurseForge's tags instead."));
 
         // "Sync anyway" still wins.
         let mut mods = fresh();
