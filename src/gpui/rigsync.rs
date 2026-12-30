@@ -20,6 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::server_flow::{self, PackOn, Standing};
+use crate::server_state::Kind;
 use hopper::crashdetect::Crash as ServerCrash;
 use hopper::instances::Instance;
 use hopper::model::{DiffEntry, DiffStatus, ModInfo};
@@ -346,7 +347,9 @@ pub struct SyncPanel {
     /// else All.
     show: Option<Show>,
     /// The server card asks before this Start or Restart.
-    card_ask: Option<PanelAction>,
+    /// The server's turn when it was asked (`server_state::turn`): once the
+    /// server started or stopped since, the question is about the past.
+    card_ask: Option<(PanelAction, u64)>,
     filters: Filters,
     search: Entity<InputState>,
     selected: HashSet<String>,
@@ -705,7 +708,11 @@ impl SyncPanel {
 
     /// The last start's crash of `root`, once this panel has compared it
     /// (Some(None): no crash).
-    pub fn crash_of(&self, root: &Path) -> Option<Option<&ServerCrash>> {
+    pub fn crash_of<'a>(&'a self, root: &Path, cx: &'a App) -> Option<Option<&'a ServerCrash>> {
+        // The notice's reading follows the server up and down.
+        if let Some(read) = self.strip.read(cx).crash_for(root) {
+            return Some(read);
+        }
         (self.server.as_deref() == Some(root) && self.diff.is_some() && !self.checking_crash).then_some(self.crash.as_ref())
     }
 
@@ -724,6 +731,7 @@ impl SyncPanel {
     /// The tab went out of view: the console stops, and polls slow down to
     /// the header dot's rate.
     pub fn hidden(&mut self, cx: &mut Context<Self>) {
+        self.card_ask = None;
         self.control.update(cx, |c, cx| {
             c.set_console_open(false, cx);
             c.set_active(false, cx);
@@ -1025,6 +1033,7 @@ impl SyncPanel {
                     return;
                 }
                 this.checking_crash = false;
+                crate::server_state::note_crash(&root, crash.is_some(), cx);
                 this.crash = crash;
                 this.crash_configs = crash_configs;
                 cx.emit(SyncEvent::Crash);
@@ -1441,7 +1450,7 @@ impl SyncPanel {
         }
         let control = self.control.read(cx);
         if matches!(
-            control.busy(),
+            control.busy(cx),
             Some(hopper::panel::PanelAction::Restart | hopper::panel::PanelAction::Stop | hopper::panel::PanelAction::Kill)
         ) {
             return None;
@@ -1463,7 +1472,7 @@ impl SyncPanel {
     pub fn restart_chip(&self, cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
         use crate::sync_chip::{Action, Chip, Section};
         let can = self.restart_due(cx)?;
-        let busy = self.control.read(cx).busy().is_some();
+        let busy = self.control.read(cx).busy(cx).is_some();
         let mut actions = Vec::new();
         if can {
             let control = self.control.clone();
@@ -1529,7 +1538,7 @@ impl SyncPanel {
     /// stops, with the button for it.
     fn restart_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let can = self.restart_due(cx)?;
-        let busy = self.control.read(cx).busy().is_some();
+        let busy = self.control.read(cx).busy(cx).is_some();
         let control = self.control.clone();
         Some(
             widgets::notice_bar(cx.theme().warning, IconName::RotateCcw, cx)
@@ -2209,19 +2218,6 @@ impl SyncPanel {
         (stats.tps.filter(|_| stats.running && !stats.starting), stats.players_shown())
     }
 
-    /// The server's state dot and word: the panel's state, else a ping,
-    /// and red when its last start crashed.
-    fn state(&self, cx: &App) -> (Hsla, &'static str) {
-        let Some(root) = self.server.as_deref() else {
-            return (cx.theme().muted_foreground, "");
-        };
-        let ctl = self.control.read(cx);
-        let store = self.store.read(cx);
-        let stats = ctl.stats_of(root).or_else(|| store.panel_stats(root));
-        let pinged = store.status(root).map(|s| matches!(s, Status::Online { .. }));
-        crate::server_control::state_of(stats, pinged, self.crash.is_some(), ctl.busy(), cx)
-    }
-
     /// Start or Restart on the server's card: done at once, unless there is
     /// something to say first (mods that differ, players who are on).
     fn card_pressed(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -2230,7 +2226,7 @@ impl SyncPanel {
             _ => self.control.read(cx).question(action, cx).is_some(),
         };
         if ask {
-            self.card_ask = Some(action);
+            self.card_ask = self.server.as_deref().map(|r| (action, crate::server_state::turn(r, cx)));
             cx.notify();
         } else {
             self.control.update(cx, |c, cx| c.go(action, window, cx));
@@ -2240,7 +2236,10 @@ impl SyncPanel {
     /// What the card shows in place of its buttons while it asks. None once
     /// the question no longer applies (the server started, the mods match).
     fn card_question(&self, online: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let action = self.card_ask?;
+        let (action, turn) = self.card_ask?;
+        if crate::server_state::turn(self.server.as_deref()?, cx) != turn {
+            return None;
+        }
         let whole = self.whole(cx);
         let count = whole.iter().filter(|g| Show::Needs.has(**g)).count();
         let remove = whole.iter().filter(|g| **g == Group::ServerOnly).count();
@@ -2311,15 +2310,9 @@ impl SyncPanel {
             .configured(cx)
             .then(|| self.control.update(cx, |c, cx| c.controls_compact(cx)));
         let online = self.online(cx);
-        let (_, word) = self.state(cx);
-        let (pill_color, pill) = {
-            let ctl = self.control.read(cx);
-            let stats = ctl.stats_of(&server.root).or_else(|| self.store.read(cx).panel_stats(&server.root));
-            crate::server_control::pill_of(word, stats, ctl.busy(), ctl.configured(cx) && ctl.is_unreachable(), cx)
-        };
-        // A panel that can't be asked says nothing about players or TPS.
-        let unreachable = pill == "Unreachable";
-        let busy = self.control.read(cx).busy().is_some();
+        let look = crate::server_state::look(self.store.read(cx), &server.root, cx);
+        let pill_color = look.color(cx);
+        let busy = self.control.read(cx).busy(cx).is_some();
         let view = cx.entity();
         let theme = cx.theme().clone();
         let card = || {
@@ -2335,13 +2328,14 @@ impl SyncPanel {
         let question = (!busy).then(|| self.card_question(online, cx)).flatten();
         // The server: its name and state, why its last start crashed, and
         // its controls.
-        let reason = self.crash.as_ref().filter(|_| !online).map(|c| self.crash_line(&server.root, c, cx));
+        let crash = self.crash_of(&server.root, cx).unwrap_or(self.crash.as_ref());
+        let reason = crash.filter(|_| look.kind == Kind::Crashed).map(|c| self.crash_line(&server.root, c, cx));
         let ping = self.store.read(cx).status(&server.root).and_then(|s| s.ms());
         let (tps, players) = self.live_figures(&server.root, cx);
         // While it runs: players, TPS and ping as three equal tiles, each
         // only when known (a panel may report no players or TPS). Ping shows
         // "—" beside others until the first answer.
-        let vitals = (word == "running" && !unreachable && (ping.is_some() || tps.is_some() || players.is_some())).then(|| {
+        let vitals = (look.kind.up() && (ping.is_some() || tps.is_some() || players.is_some())).then(|| {
             // Narrower than the default column the three tiles can't hold
             // "100/100" or "123 ms": the figures stack as lines instead.
             let stacked = self.side_panel.layout(self.store.read(cx).settings(), window).width < 17.0;
@@ -2371,7 +2365,7 @@ impl SyncPanel {
             }
         });
         // Down and under Hopper's control: say what Start brings back.
-        let down_note = (pill == "Stopped" && controls.is_some() && self.control.read(cx).stats_of(&server.root).is_some())
+        let down_note = (look.kind == Kind::Stopped && controls.is_some() && self.control.read(cx).stats_of(&server.root).is_some())
             // Wraps instead of clipping: at the narrowest column it takes two lines.
             .then(|| div().text_xs().text_color(theme.muted_foreground).child("Start it to see players, TPS and ping."));
         let server_card = card()
@@ -2388,7 +2382,7 @@ impl SyncPanel {
                     // An hourglass, not a spinner: an animation redraws the
                     // whole Servers page every frame while it shows.
                     .when(self.checking_crash || busy, |r| r.child(Icon::new(IconName::Hourglass).xsmall().text_color(cx.theme().muted_foreground)))
-                    .when(!pill.is_empty(), |r| r.child(widgets::chip(pill_color).child(pill))),
+                    .when(!look.label.is_empty(), |r| r.child(widgets::chip(pill_color).child(look.label.clone()))),
             )
             .children(vitals)
             .children(down_note)

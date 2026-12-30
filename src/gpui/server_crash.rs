@@ -146,19 +146,50 @@ pub struct CrashStrip {
     /// The crash's card: what the strip says follows how sure it is, like
     /// the card under Logs & crashes.
     card: Option<hopper::crashdetect::Card>,
-    /// Whether the server was up at the last draw: it going up or down is
-    /// when a crash shows or goes (a clean start, or a new crash).
-    up: Option<bool>,
+    /// Where the server was at the last draw: it going up or down is when a
+    /// crash shows or goes (a clean start, or a new crash).
+    phase: Option<Phase>,
+    /// The crash of the start before the one under way. Its report still
+    /// reads as the last crash until the new start writes a log of its own.
+    over: Option<CrashId>,
     busy: bool,
     _task: Option<Task<()>>,
     _sub: Subscription,
 }
 
+/// Where the server is, as far as its crash goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Down,
+    Starting,
+    Up,
+}
+
+/// Which crash: its report and when it happened.
+type CrashId = (PathBuf, i64);
+
+fn id_of(c: &Crash) -> CrashId {
+    (c.source.clone(), c.when)
+}
+
 /// Does the strip read the crash again? The first time and when the server
-/// changed, and when it started or stopped. Not on a plain draw: for a server
-/// run by Hopper Server a read is a request.
-pub fn needs_read(same_root: bool, was_up: Option<bool>, up: bool) -> bool {
-    !same_root || was_up.is_some_and(|w| w != up)
+/// changed, and when it started, came up or stopped. Not on a plain draw: for
+/// a server run by Hopper Server a read is a request.
+pub fn needs_read(same_root: bool, was: Option<Phase>, now: Phase) -> bool {
+    !same_root || was.is_some_and(|w| w != now)
+}
+
+/// The crash a new start leaves behind, once the server goes from `was` to
+/// `now`: the one that showed (`shown`) from when it starts, until it is down
+/// again.
+fn left_behind(was: Option<Phase>, now: Phase, over: Option<CrashId>, shown: Option<CrashId>) -> Option<CrashId> {
+    match (was, now) {
+        (_, Phase::Down) => None,
+        (Some(Phase::Down), _) => shown.or(over),
+        // A restart: up, then starting again.
+        (Some(Phase::Up), Phase::Starting) => shown.or(over),
+        _ => over,
+    }
 }
 
 impl CrashStrip {
@@ -173,7 +204,7 @@ impl CrashStrip {
                 this.refresh(root.clone(), cx);
             }
         });
-        Self { store, root: None, crash: None, card: None, up: None, busy: false, _task: None, _sub: sub }
+        Self { store, root: None, crash: None, card: None, phase: None, over: None, busy: false, _task: None, _sub: sub }
     }
 
     /// Reads the last start's crash again for `root`, off the UI thread.
@@ -187,6 +218,8 @@ impl CrashStrip {
         if self.root.as_ref() != Some(&root) {
             self.crash = None;
             self.card = None;
+            self.phase = None;
+            self.over = None;
         }
         self.root = Some(root.clone());
         self._task = Some(cx.spawn(async move |this, cx| {
@@ -204,6 +237,9 @@ impl CrashStrip {
                 .await;
             this.update(cx, |this, cx| {
                 if this.root.as_ref() == Some(&root) {
+                    let old = crash.as_ref().is_some_and(|c| this.over.as_ref() == Some(&id_of(c)));
+                    let (crash, card) = if old { (None, None) } else { (crash, card) };
+                    crate::server_state::note_crash(&root, crash.is_some(), cx);
                     this.crash = Some(crash);
                     this.card = card;
                     cx.notify();
@@ -214,14 +250,35 @@ impl CrashStrip {
     }
 
     /// The server on screen (`up`: it runs): reads its crash the first time,
-    /// when the server changed and when it started or stopped. Called on
-    /// every draw, so it does nothing otherwise.
+    /// when the server changed and when it started, came up or stopped. A
+    /// new start drops the crash at once. Called on every draw, so it does
+    /// nothing otherwise.
     pub fn show(&mut self, root: PathBuf, up: bool, cx: &mut Context<Self>) {
-        let read = needs_read(self.root.as_ref() == Some(&root), self.up, up);
-        self.up = Some(up);
-        if read {
+        let starting = crate::server_state::stats_now(self.store.read(cx), &root, cx).is_some_and(|s| s.starting);
+        let now = match (up, starting) {
+            (false, _) => Phase::Down,
+            (true, true) => Phase::Starting,
+            (true, false) => Phase::Up,
+        };
+        let same = self.root.as_ref() == Some(&root);
+        if !same {
             self.read(root, false, cx);
+        } else if needs_read(same, self.phase, now) {
+            let shown = self.crash().map(id_of);
+            self.over = left_behind(self.phase, now, self.over.take(), shown);
+            if self.over.is_some() {
+                self.crash = None;
+                self.card = None;
+            }
+            // Something changed for sure: not an answer from before it.
+            self.read(root, true, cx);
         }
+        self.phase = Some(now);
+    }
+
+    /// What this strip read for `root` (`Some(None)`: no crash), if it did.
+    pub fn crash_for(&self, root: &Path) -> Option<Option<&Crash>> {
+        (self.root.as_deref() == Some(root)).then_some(self.crash.as_ref()).flatten().map(|c| c.as_ref())
     }
 
     /// The settings key of the "seen" mark for the crash on screen (the
@@ -386,7 +443,7 @@ impl CrashStrip {
 
 #[cfg(test)]
 mod tests {
-    use super::{crash_notice_key, needs_read};
+    use super::{CrashId, Phase, crash_notice_key, left_behind, needs_read};
     use std::path::Path;
 
     #[test]
@@ -425,20 +482,34 @@ mod tests {
 
     #[test]
     fn reads_first_time_and_for_another_server() {
-        assert!(needs_read(false, None, false));
-        assert!(needs_read(false, Some(true), true));
+        assert!(needs_read(false, None, Phase::Down));
+        assert!(needs_read(false, Some(Phase::Up), Phase::Up));
     }
 
     #[test]
     fn plain_draws_do_not_read() {
-        assert!(!needs_read(true, None, false));
-        assert!(!needs_read(true, Some(false), false));
-        assert!(!needs_read(true, Some(true), true));
+        assert!(!needs_read(true, None, Phase::Down));
+        assert!(!needs_read(true, Some(Phase::Down), Phase::Down));
+        assert!(!needs_read(true, Some(Phase::Up), Phase::Up));
     }
 
     #[test]
-    fn start_or_stop_reads() {
-        assert!(needs_read(true, Some(false), true));
-        assert!(needs_read(true, Some(true), false));
+    fn start_finished_start_and_stop_read() {
+        assert!(needs_read(true, Some(Phase::Down), Phase::Starting));
+        assert!(needs_read(true, Some(Phase::Starting), Phase::Up));
+        assert!(needs_read(true, Some(Phase::Up), Phase::Down));
+    }
+
+    #[test]
+    fn a_new_start_leaves_the_old_crash_behind() {
+        let old: Option<CrashId> = Some(("crash-reports/a.txt".into(), 100));
+        let over = left_behind(Some(Phase::Down), Phase::Starting, None, old.clone());
+        assert_eq!(over, old);
+        // Still over once it's up, when nothing shows any more.
+        assert_eq!(left_behind(Some(Phase::Starting), Phase::Up, over.clone(), None), old);
+        // Down again: whatever reads as the last crash is news.
+        assert_eq!(left_behind(Some(Phase::Up), Phase::Down, over, None), None);
+        // A start with no crash before it leaves nothing.
+        assert_eq!(left_behind(Some(Phase::Down), Phase::Up, None, None), None);
     }
 }

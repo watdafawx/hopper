@@ -103,6 +103,7 @@ mod log_files;
 mod crash_list;
 mod server_logs;
 mod server_progress;
+mod server_state;
 mod server_power;
 mod panel_tabs;
 mod part;

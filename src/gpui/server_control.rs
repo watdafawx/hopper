@@ -3,6 +3,7 @@
 //! live state and stats, start / stop / restart / kill, and the console.
 
 use crate::notice_slot::{Notice, Tier};
+use crate::server_state;
 use crate::store::Store;
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -66,16 +67,16 @@ pub struct ServerControl {
     /// Recent TPS readings while running, for the TPS card's sparkline.
     tps_history: std::collections::VecDeque<f32>,
     console: Vec<String>,
+    /// The console was read for this server and feed; until then an empty
+    /// one only means "not read yet".
+    console_read: bool,
+    /// Why the last console read failed. The lines before it stay.
+    console_error: Option<String>,
+    /// Tells a late answer (another server's, another feed's, or one
+    /// overtaken by a newer read) from one to show.
+    reads: Reads,
     /// Whether the console shows (it only polls then).
     console_open: bool,
-    /// An action on its way.
-    busy: Option<PanelAction>,
-    /// When `busy` was sent, and whether a poll since showed the server
-    /// running (or starting), to tell when it's over.
-    busy_since: std::time::Instant,
-    busy_seen_up: bool,
-    /// The last finished start or stop seen, so its toast shows once.
-    last_finished: Option<(hopper::hosting::progress::ProgressKind, u32)>,
     /// The server's backup setups and files, once asked for.
     backups: Option<Result<Vec<BackupSet>, String>>,
     /// Backups a backup mod in the server made, once looked for.
@@ -86,11 +87,9 @@ pub struct ServerControl {
     /// Whether these may be deleted (on a Hopper Server, owners only).
     mod_remove_ok: bool,
     command: Entity<InputState>,
-    /// Commands sent from this console, newest first, for ↑ / ↓ in the
-    /// command box (the web console keeps the same 50).
-    sent: Vec<String>,
-    /// Which of `sent` the command box shows while stepping through them.
-    sent_at: Option<usize>,
+    /// What each server's command box holds and was sent. A line typed for
+    /// one server must never reach another.
+    typed: Typed,
     /// The console's search box and line filter (the web console's chips).
     console_query: Entity<InputState>,
     console_filter: ConsoleFilter,
@@ -171,6 +170,7 @@ impl ServerControl {
                     this.listed = None;
                     this.reload(cx);
                 }
+                server_state::follow_store(&this.store, cx);
             }),
         ];
         for i in [&stop_input, &delay_input, &log_days_input] {
@@ -192,19 +192,17 @@ impl ServerControl {
             history: Default::default(),
             tps_history: Default::default(),
             console: Vec::new(),
+            console_read: false,
+            console_error: None,
+            reads: Reads::default(),
             console_open: false,
-            busy: None,
-            busy_since: std::time::Instant::now(),
-            busy_seen_up: false,
-            last_finished: None,
             backups: None,
             mod_backups: None,
             mod_loading: false,
             mod_error: None,
             mod_remove_ok: true,
             command,
-            sent: Vec::new(),
-            sent_at: None,
+            typed: Typed::default(),
             console_query,
             console_filter: ConsoleFilter::All,
             console_visible: None,
@@ -310,7 +308,10 @@ impl ServerControl {
         // Hosted and rig servers have different panels.
         self.panel = None;
         self.listed = None;
-        self.root = Some(root);
+        // Nobody asks the old one's panel any more.
+        if let Some(old) = self.root.replace(root) {
+            server_state::note_unreachable(&old, false, cx);
+        }
         self.reload(cx);
     }
 
@@ -325,6 +326,9 @@ impl ServerControl {
 
     /// Finds the server in the panel, then polls it.
     fn reload(&mut self, cx: &mut Context<Self>) {
+        if let Some(root) = &self.root {
+            server_state::note_unreachable(root, false, cx);
+        }
         self.id = None;
         self.stats = None;
         self.seen = None;
@@ -336,10 +340,7 @@ impl ServerControl {
         self.mod_error = None;
         self.mod_remove_ok = true;
         self.log_shared = None;
-        self.console.clear();
-        self.console_base = 0;
-        self.console_visible = None;
-        self.lines.clear();
+        self.clear_console();
         self.options = None;
         self.opts_loading = false;
         self.relay = None;
@@ -359,6 +360,9 @@ impl ServerControl {
                     .await;
                 let ok = this
                     .update(cx, |this, cx| {
+                        if let Some(root) = this.root.as_ref().filter(|_| r.is_err()) {
+                            server_state::note_unreachable(root, true, cx);
+                        }
                         this.listed = Some(r);
                         cx.notify();
                     })
@@ -401,8 +405,9 @@ impl ServerControl {
                 this.update(cx, |this, _| this.may_manage = may.unwrap_or(false)).ok();
             }
             loop {
-                let Ok(Some((id, console, full))) = this.update(cx, |this, _| {
-                    this.id.clone().map(|id| (id, this.console_open, this.console_full))
+                let Ok(Some((id, console, full, ticket))) = this.update(cx, |this, _| {
+                    let ticket = this.reads.ask();
+                    this.id.clone().map(|id| (id, this.console_open, this.console_full, ticket))
                 }) else {
                     return;
                 };
@@ -412,7 +417,7 @@ impl ServerControl {
                 let (stats, lines, relay) = cx
                     .background_spawn(async move {
                         let stats = p.stats(&id).map_err(|e| format!("{e:#}"));
-                        let lines = console.then(|| read_console(&*p, &id, full)).flatten();
+                        let lines = console.then(|| read_console(&*p, &id, full));
                         let relay = c.and_then(|c| c.vps_relay(&id));
                         (stats, lines, relay)
                     })
@@ -420,7 +425,7 @@ impl ServerControl {
                 if this
                     .update(cx, |this, cx| {
                         this.relay = relay;
-                        this.got(stats, lines, cx)
+                        this.got(ticket, stats, lines, cx)
                     })
                     .is_err()
                 {
@@ -430,7 +435,7 @@ impl ServerControl {
                 // changes the rate at once.
                 loop {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let Ok(due) = this.update(cx, |this, _| this.polled.elapsed() >= this.wait()) else {
+                    let Ok(due) = this.update(cx, |this, cx| this.polled.elapsed() >= this.wait(cx)) else {
                         return;
                     };
                     if due {
@@ -444,18 +449,37 @@ impl ServerControl {
 
     fn got(
         &mut self,
+        ticket: Ticket,
         stats: Result<PanelStats, String>,
-        lines: Option<Vec<String>>,
+        lines: Option<Result<Vec<String>, String>>,
         cx: &mut Context<Self>,
     ) {
-        // An action is done once the state moves past it; a start also
-        // when the process ended before it came up.
-        if let (Some(a), Ok(s)) = (self.busy, &stats) {
-            self.busy_seen_up |= s.running;
-            if a.settled(s, self.busy_seen_up, self.busy_since.elapsed()) {
-                self.busy = None;
-            }
+        let Some(root) = self.root.clone().filter(|_| self.reads.take(ticket)) else { return };
+        // The store's copy catches up later; every view asks for this one.
+        match &stats {
+            Ok(s) => server_state::note_sample(&root, s, cx),
+            Err(_) => server_state::note_unreachable(&root, true, cx),
         }
+        // A start just finished: the last ping is from before it.
+        let up = |s: &PanelStats| s.running && !s.starting;
+        if let (Some(Ok(was)), Ok(now)) = (&self.stats, &stats)
+            && !up(was)
+            && up(now)
+            && let Some(server) = self.store.read(cx).server(&root).cloned()
+        {
+            self.store.update(cx, |s, _| s.ping(&server));
+        }
+        let lines = match lines {
+            Some(Ok(l)) => {
+                (self.console_read, self.console_error) = (true, None);
+                Some(l)
+            }
+            Some(Err(e)) => {
+                self.console_error = Some(e);
+                None
+            }
+            None => None,
+        };
         if let Some(lines) = lines
             && lines != self.console
         {
@@ -500,12 +524,9 @@ impl ServerControl {
     /// ended a while before Hopper looked is old news.
     fn toast_finished(&mut self, s: &PanelStats, cx: &mut Context<Self>) {
         let Some(f) = &s.finished else { return };
-        let key = (f.kind, f.secs);
-        if self.last_finished == Some(key) {
-            return;
-        }
-        self.last_finished = Some(key);
-        if f.ago_secs > 8 || f.restarting {
+        let Some(root) = self.root.clone() else { return };
+        // The instance's page follows the same server: one of the two says it.
+        if !server_state::first_to_say(&root, f, cx) || f.ago_secs > 8 || f.restarting {
             return;
         }
         let text = format!("{} {}.", self.server_name(cx), f.text().to_lowercase());
@@ -520,12 +541,12 @@ impl ServerControl {
     /// How long until the next poll: faster while the console shows (the
     /// whole log file less often), slow for only the header's dot, slower
     /// still when the panel didn't answer.
-    fn wait(&self) -> Duration {
+    fn wait(&self, cx: &App) -> Duration {
         if matches!(self.stats, Some(Err(_))) {
             return POLL_BACKOFF;
         }
         // A start or stop under way: its bar moves every second.
-        let moving = self.busy.is_some() || matches!(&self.stats, Some(Ok(s)) if s.progress.is_some());
+        let moving = self.busy(cx).is_some() || matches!(&self.stats, Some(Ok(s)) if s.progress.is_some());
         match (self.active && (self.console_open || moving), self.console_full && !moving) {
             (true, false) => Duration::from_secs(1),
             (true, true) => Duration::from_secs(5),
@@ -549,12 +570,6 @@ impl ServerControl {
         self.poll_now(cx);
     }
 
-    /// The panel couldn't be reached for `root` (listing or polling).
-    pub fn cant_reach(&self, root: &std::path::Path) -> bool {
-        self.root.as_deref() == Some(root)
-            && (matches!(self.listed, Some(Err(_))) || matches!(self.stats, Some(Err(_))))
-    }
-
     /// One poll now, between the regular ones.
     fn poll_now(&mut self, cx: &mut Context<Self>) {
         let (Some(panel), Some(id)) = (self.the_panel(cx), self.id.clone()) else {
@@ -562,16 +577,17 @@ impl ServerControl {
         };
         let (console, full) = (self.console_open, self.console_full);
         self.polled = std::time::Instant::now();
+        let ticket = self.reads.ask();
         cx.spawn(async move |this, cx| {
             let (stats, lines) = cx
                 .background_spawn(async move {
                     (
                         panel.stats(&id).map_err(|e| format!("{e:#}")),
-                        console.then(|| read_console(&*panel, &id, full)).flatten(),
+                        console.then(|| read_console(&*panel, &id, full)),
                     )
                 })
                 .await;
-            this.update(cx, |this, cx| this.got(stats, lines, cx)).ok();
+            this.update(cx, |this, cx| this.got(ticket, stats, lines, cx)).ok();
         })
         .detach();
     }
@@ -608,11 +624,12 @@ impl ServerControl {
         };
         let view = cx.entity();
         let danger = action == PanelAction::Kill;
+        let (title, body) = question_parts(action, &self.server_name(cx), &text);
         window.open_alert_dialog(cx, move |alert, _, _| {
             let view = view.clone();
             alert
-                .title(format!("{} the server?", action.label()))
-                .description(text.clone())
+                .title(title.clone())
+                .description(body.clone())
                 .button_props(
                     gpui_kit::component::dialog::DialogButtonProps::default()
                         .ok_text(action.label())
@@ -631,7 +648,7 @@ impl ServerControl {
     }
 
     fn run(&mut self, action: PanelAction, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(panel), Some(id)) = (self.the_panel(cx), self.id.clone()) else {
+        let (Some(panel), Some(id), Some(root)) = (self.the_panel(cx), self.id.clone(), self.root.clone()) else {
             // Asked before the panel listed this server (or it can't).
             let pname = self.panel_name(cx);
             window.push_notification(
@@ -640,9 +657,10 @@ impl ServerControl {
             );
             return;
         };
-        self.busy = Some(action);
-        self.busy_since = std::time::Instant::now();
-        self.busy_seen_up = false;
+        // Kept with the server: another one may be picked before it's over.
+        let sent = server_state::begin(&root, action, cx);
+        // A read asked before the click would say the action is over.
+        self.reads.outdate();
         cx.notify();
         let name = self.server_name(cx);
         let pname = self.panel_name(cx);
@@ -666,7 +684,7 @@ impl ServerControl {
                         }
                     }
                     Err(e) => {
-                        this.busy = None;
+                        server_state::failed(&root, sent, cx);
                         crate::server_power::failed(&e, &name, panel2, id2, window, cx);
                     }
                 }
@@ -677,7 +695,21 @@ impl ServerControl {
         .detach();
     }
 
+    /// Puts the shown server's own draft in the command box when another
+    /// server's is still there. False: nothing to swap.
+    fn swap_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(root) = self.root.clone() else { return false };
+        let now = self.command.read(cx).value().to_string();
+        let Some(text) = self.typed.switch(&root, now) else { return false };
+        self.command.update(cx, |s, cx| s.set_value(text, window, cx));
+        true
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Enter landed before the box showed this server's draft.
+        if self.swap_draft(window, cx) {
+            return;
+        }
         let line = self.command.read(cx).value().trim().to_string();
         let (Some(panel), Some(id)) = (self.the_panel(cx), self.id.clone()) else {
             return;
@@ -685,10 +717,7 @@ impl ServerControl {
         if line.is_empty() {
             return;
         }
-        self.sent.retain(|s| *s != line);
-        self.sent.insert(0, line.clone());
-        self.sent.truncate(50);
-        self.sent_at = None;
+        self.typed.sent(&line);
         self.command
             .update(cx, |s, cx| s.set_value(String::new(), window, cx));
         cx.spawn_in(window, async move |this, cx| {
@@ -796,7 +825,7 @@ impl ServerControl {
             Some(Ok(s)) => Some(s.clone()),
             _ => None,
         };
-        let busy = self.busy;
+        let busy = self.busy(cx);
         let running = stats.as_ref().is_some_and(|s| s.running);
         if let Some(p) = stats.as_ref().and_then(|s| s.progress.clone()) {
             return self.progress_controls(&p, compact, hero, running, cx);
@@ -805,25 +834,8 @@ impl ServerControl {
         if compact {
             return self.card_controls(busy, running, cx);
         }
-        let (tag, state) = match (&stats, busy) {
-            (_, Some(a)) => (
-                widgets::chip(cx.theme().warning),
-                match a {
-                    PanelAction::Start => "Starting",
-                    PanelAction::Stop => "Stopping",
-                    PanelAction::Restart => "Restarting",
-                    PanelAction::Kill => "Killing",
-                    PanelAction::Backup => "Backing up",
-                },
-            ),
-            (Some(s), None) if s.crashed => (widgets::chip(cx.theme().danger), "Crashed"),
-            (Some(s), None) if s.starting => (widgets::chip(cx.theme().warning), "Starting"),
-            (Some(s), None) if s.running => (widgets::chip(cx.theme().success), "Running"),
-            (Some(s), None) if s.wake_failed => (widgets::chip(cx.theme().danger), "Couldn't wake"),
-            (Some(s), None) if s.sleeping() => (widgets::chip(cx.theme().warning), "Sleeping"),
-            (Some(_), None) => (widgets::chip(cx.theme().muted_foreground), "Stopped"),
-            (None, None) => (widgets::chip(cx.theme().muted_foreground), "…"),
-        };
+        let state = self.root.as_ref().map(|r| server_state::look(self.store.read(cx), r, cx)).filter(|l| l.kind != server_state::Kind::Unknown);
+        let (color, state) = state.map_or_else(|| (theme.muted_foreground, "…".to_string()), |l| (l.color(cx), l.label));
         let success = theme.success;
         let blocked = stats.as_ref().and_then(|s| s.start_blocked.clone());
         h_flex()
@@ -835,7 +847,7 @@ impl ServerControl {
                     h_flex()
                         .gap_1p5()
                         .when(busy.is_some(), |r| r.child(Spinner::new().xsmall()))
-                        .child(tag.small().child(state)),
+                        .child(widgets::chip(color).small().child(state)),
                 )
             })
             .when(!hero, |r| r.child(div().w_px().h_5().bg(theme.border)))
@@ -967,16 +979,6 @@ impl ServerControl {
             .child(self.more_icon(running, cx));
         let key = widgets::fit_key([if running { "up" } else { "down" }]);
         self.card_fit.wrap("server-card-fit", row, 1, key, cx.entity_id()).into_any_element()
-    }
-
-    /// The panel is set up but can't be asked: the list or the stats failed
-    /// (what [`Self::controls_compact`] shows as "Can't reach …").
-    pub fn is_unreachable(&self) -> bool {
-        match (&self.listed, &self.id) {
-            (Some(Err(_)), _) => true,
-            (Some(Ok(_)), Some(_)) => matches!(self.stats, Some(Err(_))),
-            _ => false,
-        }
     }
 
     /// A start or stop under way, in place of the buttons: the step, a bar
@@ -1176,9 +1178,9 @@ impl ServerControl {
         .detach();
     }
 
-    /// The action on its way, if any.
-    pub fn busy(&self) -> Option<PanelAction> {
-        self.busy
+    /// The shown server's action on its way, if any (from any page).
+    pub fn busy(&self, cx: &App) -> Option<PanelAction> {
+        server_state::pending(self.root.as_ref()?, cx)
     }
 
     /// The panel lists this server, so Start / Stop can be sent.
@@ -2273,6 +2275,7 @@ impl ServerControl {
 
     /// The Console tab.
     pub fn console_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.swap_draft(window, cx);
         if !self.configured(cx) || self.id.is_none() {
             return v_flex()
                 .gap_3()
@@ -2291,7 +2294,24 @@ impl ServerControl {
                 .into_any_element();
         }
         let running = matches!(&self.stats, Some(Ok(s)) if s.running);
-        let empty = widgets::caption("No console output yet.", cx).into_any_element();
+        // A panel may refuse its live lines while the server is down: only a
+        // running server's, or the log file's, are missed.
+        let failed = self.console_error.clone().filter(|_| running || self.console_full);
+        let empty = match (&failed, self.console_read) {
+            // The line above the console says why.
+            (Some(_), _) => "Nothing to show.",
+            (None, false) if self.console_error.is_none() => "Reading the console…",
+            _ => "No console output yet.",
+        };
+        let empty = widgets::caption(empty, cx).into_any_element();
+        let failed = failed.map(|e| {
+            let what = if self.console_full { "Couldn't read the log file." } else { "Couldn't read the console." };
+            let old = if self.console.is_empty() { "" } else { " These lines may be old." };
+            div()
+                .text_sm()
+                .text_color(cx.theme().danger)
+                .child(format!("{what}{old} {}", hopper::plain_error::plain(e)))
+        });
         let has_file = self.panel.as_ref().is_some_and(|(_, p)| p.has_log_file());
         // Sharing reads the server's own files: Hopper Server and this PC.
         let share = self
@@ -2325,6 +2345,7 @@ impl ServerControl {
                         .children(share),
                 )
             })
+            .children(failed)
             .when(!self.console.is_empty(), |c| c.child(self.console_toolbar(cx)))
             .child(crate::line_select::view(self, "console", Some(empty), window, cx))
             .child(
@@ -2371,12 +2392,21 @@ impl ServerControl {
             return;
         }
         self.console_full = full;
+        self.clear_console();
+        self.poll_now(cx);
+        cx.notify();
+    }
+
+    /// Empties the console for another server or feed; reads still on their
+    /// way for the old one are dropped when they land.
+    fn clear_console(&mut self) {
+        self.reads.reset();
         self.console.clear();
         self.console_base = 0;
         self.console_visible = None;
+        self.console_read = false;
+        self.console_error = None;
         self.lines.clear();
-        self.poll_now(cx);
-        cx.notify();
     }
 
     /// Uploads this run's latest.log to mclo.gs, cleaned first.
@@ -2454,17 +2484,7 @@ impl ServerControl {
     /// Puts an older (`back`) or newer command sent before in the box; past
     /// the newest it empties, like a shell.
     fn step_sent(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sent.is_empty() {
-            return;
-        }
-        self.sent_at = match (self.sent_at, back) {
-            (None, true) => Some(0),
-            (None, false) => return,
-            (Some(i), true) => Some((i + 1).min(self.sent.len() - 1)),
-            (Some(0), false) => None,
-            (Some(i), false) => Some(i - 1),
-        };
-        let text = self.sent_at.and_then(|i| self.sent.get(i)).cloned().unwrap_or_default();
+        let Some(text) = self.typed.step(back) else { return };
         self.command.update(cx, |s, cx| s.set_value(text, window, cx));
     }
 
@@ -2707,8 +2727,117 @@ impl ServerControl {
 }
 
 /// The console's lines: the panel's latest, or the run's whole log file.
-fn read_console(p: &dyn ServerPanel, id: &str, full: bool) -> Option<Vec<String>> {
-    if full { p.log_file(id) } else { p.console(id) }.ok()
+fn read_console(p: &dyn ServerPanel, id: &str, full: bool) -> Result<Vec<String>, String> {
+    if full { p.log_file(id) } else { p.console(id) }.map_err(|e| format!("{e:#}"))
+}
+
+/// Which read an answer belongs to.
+#[derive(Clone, Copy, Debug)]
+struct Ticket {
+    epoch: u64,
+    n: u64,
+}
+
+/// The reads of one server and console feed. Two run at once (the regular
+/// poll and one asked for now), so answers can land in any order.
+#[derive(Default)]
+struct Reads {
+    epoch: u64,
+    asked: u64,
+    shown: u64,
+}
+
+impl Reads {
+    fn ask(&mut self) -> Ticket {
+        self.asked += 1;
+        Ticket { epoch: self.epoch, n: self.asked }
+    }
+
+    /// Another server or feed: nothing asked so far counts.
+    fn reset(&mut self) {
+        self.epoch += 1;
+    }
+
+    /// What was asked so far is old news.
+    fn outdate(&mut self) {
+        self.shown = self.asked;
+    }
+
+    /// Whether to show this answer: false for another server's or feed's,
+    /// and for one older than what shows.
+    fn take(&mut self, t: Ticket) -> bool {
+        let ok = t.epoch == self.epoch && t.n > self.shown;
+        if ok {
+            self.shown = t.n;
+        }
+        ok
+    }
+}
+
+/// One server's command box: the line being typed, and the ones sent.
+#[derive(Default)]
+struct Draft {
+    text: String,
+    /// Newest first, for ↑ / ↓ (the web console keeps the same 50).
+    sent: Vec<String>,
+    /// Which of `sent` the box shows while stepping through them.
+    at: Option<usize>,
+}
+
+/// Every server's command box.
+#[derive(Default)]
+struct Typed {
+    /// Whose text the box holds.
+    root: Option<PathBuf>,
+    drafts: std::collections::HashMap<PathBuf, Draft>,
+}
+
+impl Typed {
+    /// The box is for `root` now and held `text`: keeps that for the server
+    /// it was typed for and gives `root`'s own. None: already `root`'s.
+    fn switch(&mut self, root: &std::path::Path, text: String) -> Option<String> {
+        if self.root.as_deref() == Some(root) {
+            return None;
+        }
+        if let Some(old) = self.root.replace(root.to_path_buf()) {
+            self.drafts.entry(old).or_default().text = text;
+        }
+        Some(self.drafts.get(root).map(|d| d.text.clone()).unwrap_or_default())
+    }
+
+    fn sent(&mut self, line: &str) {
+        let Some(root) = self.root.clone() else { return };
+        let d = self.drafts.entry(root).or_default();
+        d.sent.retain(|s| s != line);
+        d.sent.insert(0, line.to_string());
+        d.sent.truncate(50);
+        d.at = None;
+    }
+
+    /// The command to show after stepping, or None when there's none to
+    /// step to.
+    fn step(&mut self, back: bool) -> Option<String> {
+        let d = self.drafts.get_mut(self.root.as_ref()?)?;
+        if d.sent.is_empty() {
+            return None;
+        }
+        d.at = match (d.at, back) {
+            (None, true) => Some(0),
+            (None, false) => return None,
+            (Some(i), true) => Some((i + 1).min(d.sent.len() - 1)),
+            (Some(0), false) => None,
+            (Some(i), false) => Some(i - 1),
+        };
+        Some(d.at.and_then(|i| d.sent.get(i)).cloned().unwrap_or_default())
+    }
+}
+
+/// [`PanelAction::confirm_text`] as a dialog's title and text, so the
+/// question is asked once: "Stop Survival?" / "Nobody is online."
+pub(crate) fn question_parts(action: PanelAction, name: &str, text: &str) -> (String, String) {
+    let title = format!("{} {name}?", action.label());
+    let body = text.strip_prefix(&title).unwrap_or(text).trim_start().to_string();
+    (title, body)
 }
 
 impl crate::line_select::Lines for ServerControl {
@@ -2756,99 +2885,6 @@ impl Render for ServerControl {
         // Its parts render inside the Servers page.
         div()
     }
-}
-
-/// A server's state for its status dot: the dot's color and a word
-/// (`pinged`: whether it answered a ping, when one was tried).
-/// Green running, grey stopped, red when the panel or its last start's
-/// crash report says it crashed; amber while something changes.
-pub fn state_of(
-    stats: Option<&PanelStats>,
-    pinged: Option<bool>,
-    crashed_start: bool,
-    busy: Option<PanelAction>,
-    cx: &App,
-) -> (Hsla, &'static str) {
-    let theme = cx.theme();
-    match (busy, stats) {
-        (_, Some(s)) if s.progress.as_ref().is_some_and(|p| p.stuck) => (theme.danger, "not stopping"),
-        (Some(PanelAction::Start), _) => (theme.warning, "starting"),
-        (Some(PanelAction::Stop | PanelAction::Kill), _) => (theme.warning, "stopping"),
-        (Some(PanelAction::Restart), _) => (theme.warning, "restarting"),
-        (_, Some(s)) if s.progress.as_ref().is_some_and(|p| p.restarting) => (theme.warning, "restarting"),
-        (_, Some(s)) if s.stopping => (theme.warning, "stopping"),
-        (_, Some(s)) if s.starting => (theme.warning, "starting"),
-        (_, Some(s)) if s.running => (theme.success, "running"),
-        (_, None) if pinged == Some(true) => (theme.success, "running"),
-        (_, Some(s)) if s.crashed => (theme.danger, "crashed"),
-        _ if crashed_start => (theme.danger, "crashed at start"),
-        (_, Some(_)) => (theme.muted_foreground, "stopped"),
-        _ if pinged == Some(false) => (theme.muted_foreground, "stopped"),
-        // No panel and no ping yet: nothing to say.
-        _ => (theme.muted_foreground, ""),
-    }
-}
-
-/// How loudly a state pill speaks: the colour family of its words.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PillTone {
-    Quiet,
-    Ok,
-    Wait,
-    Bad,
-}
-
-/// The state pill of the Server tab's card: the words [`state_of`] gives
-/// (capitalised), plus the states only a panel can tell (asleep, wouldn't
-/// wake), a backup under way, and a panel that can't be reached. An empty
-/// label means nothing is known yet (no pill).
-pub fn pill_label(
-    word: &str,
-    stats: Option<&PanelStats>,
-    busy: Option<PanelAction>,
-    unreachable: bool,
-) -> (PillTone, &'static str) {
-    if unreachable {
-        return (PillTone::Wait, "Unreachable");
-    }
-    match busy {
-        Some(PanelAction::Backup) => return (PillTone::Wait, "Backing up"),
-        Some(PanelAction::Kill) => return (PillTone::Wait, "Killing"),
-        _ => {}
-    }
-    match word {
-        "not stopping" => (PillTone::Bad, "Not stopping"),
-        "starting" => (PillTone::Wait, "Starting"),
-        "stopping" => (PillTone::Wait, "Stopping"),
-        "restarting" => (PillTone::Wait, "Restarting"),
-        "running" => (PillTone::Ok, "Running"),
-        "crashed" | "crashed at start" => (PillTone::Bad, "Crashed"),
-        "stopped" => match stats {
-            Some(s) if s.wake_failed && !s.running => (PillTone::Bad, "Couldn't wake"),
-            Some(s) if s.sleeping() => (PillTone::Wait, "Sleeping"),
-            _ => (PillTone::Quiet, "Stopped"),
-        },
-        _ => (PillTone::Quiet, ""),
-    }
-}
-
-/// [`pill_label`] with its colour from the theme.
-pub fn pill_of(
-    word: &str,
-    stats: Option<&PanelStats>,
-    busy: Option<PanelAction>,
-    unreachable: bool,
-    cx: &App,
-) -> (Hsla, &'static str) {
-    let theme = cx.theme();
-    let (tone, label) = pill_label(word, stats, busy, unreachable);
-    let color = match tone {
-        PillTone::Quiet => theme.muted_foreground,
-        PillTone::Ok => theme.success,
-        PillTone::Wait => theme.warning,
-        PillTone::Bad => theme.danger,
-    };
-    (color, label)
 }
 
 /// How a console line reads, as the web console sorts it
@@ -2953,44 +2989,57 @@ mod console_tests {
 }
 
 #[cfg(test)]
-mod pill_tests {
-    use super::{PillTone, pill_label};
-    use hopper::panel::{PanelAction, PanelStats};
+mod control_tests {
+    use super::{Reads, Typed, question_parts};
+    use hopper::panel::PanelAction;
+    use std::path::Path;
 
     #[test]
-    fn the_pill_says_what_state_of_says() {
-        let words = [
-            ("running", PillTone::Ok, "Running"),
-            ("stopped", PillTone::Quiet, "Stopped"),
-            ("starting", PillTone::Wait, "Starting"),
-            ("stopping", PillTone::Wait, "Stopping"),
-            ("restarting", PillTone::Wait, "Restarting"),
-            ("crashed", PillTone::Bad, "Crashed"),
-            ("crashed at start", PillTone::Bad, "Crashed"),
-            ("not stopping", PillTone::Bad, "Not stopping"),
-            ("", PillTone::Quiet, ""),
-        ];
-        for (word, tone, label) in words {
-            assert_eq!(pill_label(word, None, None, false), (tone, label), "{word}");
-        }
+    fn a_draft_stays_with_its_server() {
+        let (a, b) = (Path::new("a"), Path::new("b"));
+        let mut t = Typed::default();
+        assert_eq!(t.switch(a, String::new()).as_deref(), Some(""));
+        t.sent("say hi");
+        // "stop" typed on A, then B is picked: B's box is empty and recalls
+        // nothing of A's.
+        assert_eq!(t.switch(b, "stop".into()).as_deref(), Some(""));
+        assert_eq!(t.step(true), None);
+        assert_eq!(t.switch(b, "list".into()), None);
+        assert_eq!(t.switch(a, "list".into()).as_deref(), Some("stop"));
+        assert_eq!(t.step(true).as_deref(), Some("say hi"));
+        assert_eq!(t.step(false).as_deref(), Some(""));
+        assert_eq!(t.switch(b, "stop".into()).as_deref(), Some("list"));
     }
 
     #[test]
-    fn a_panel_only_states_show_on_a_stopped_server() {
-        let asleep = PanelStats { sleep_minutes: 10, ..Default::default() };
-        assert_eq!(pill_label("stopped", Some(&asleep), None, false), (PillTone::Wait, "Sleeping"));
-        let failed = PanelStats { wake_failed: true, sleep_minutes: 10, ..Default::default() };
-        assert_eq!(pill_label("stopped", Some(&failed), None, false), (PillTone::Bad, "Couldn't wake"));
-        // Running (or crashed) is not asleep, whatever the sleep timer says.
-        let up = PanelStats { running: true, sleep_minutes: 10, ..Default::default() };
-        assert_eq!(pill_label("running", Some(&up), None, false), (PillTone::Ok, "Running"));
+    fn late_answers_are_dropped() {
+        let mut r = Reads::default();
+        let (first, second) = (r.ask(), r.ask());
+        assert!(r.take(second));
+        // Overtaken by a newer read of the same server.
+        assert!(!r.take(first));
+        // Asked for A; B is shown when it lands, before or after B's own.
+        let a = r.ask();
+        r.reset();
+        let b = r.ask();
+        assert!(!r.take(a));
+        assert!(r.take(b));
+        assert!(!r.take(a));
+        // Asked before Start was pressed.
+        let before = r.ask();
+        r.outdate();
+        assert!(!r.take(before));
+        let after = r.ask();
+        assert!(r.take(after));
     }
 
     #[test]
-    fn unreachable_and_backups_override_the_state() {
-        assert_eq!(pill_label("running", None, None, true), (PillTone::Wait, "Unreachable"));
-        assert_eq!(pill_label("running", None, Some(PanelAction::Backup), false), (PillTone::Wait, "Backing up"));
-        assert_eq!(pill_label("stopping", None, Some(PanelAction::Kill), false), (PillTone::Wait, "Killing"));
+    fn a_dialog_asks_once() {
+        let ask = |a: PanelAction, name: &str, on| question_parts(a, name, &a.confirm_text(name, on, &[]).unwrap());
+        assert_eq!(ask(PanelAction::Stop, "Survival", Some(0)), ("Stop Survival?".into(), "Nobody is online.".into()));
+        // A name with a question mark of its own.
+        assert_eq!(ask(PanelAction::Restart, "Why? Not", Some(2)), ("Restart Why? Not?".into(), "2 players are online.".into()));
+        assert!(ask(PanelAction::Kill, "Survival", None).1.starts_with("The process ends at once"));
     }
 }
 

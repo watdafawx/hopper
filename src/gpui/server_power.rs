@@ -129,11 +129,12 @@ pub fn request(store: Entity<Store>, root: PathBuf, action: PanelAction, window:
         run(store, root, action, window, cx);
         return;
     };
+    let (title, body) = crate::server_control::question_parts(action, &name, &text);
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (store, root) = (store.clone(), root.clone());
         alert
-            .title(format!("{} the server?", action.label()))
-            .description(text.clone())
+            .title(title.clone())
+            .description(body.clone())
             .button_props(
                 gpui_kit::component::dialog::DialogButtonProps::default()
                     .ok_text(action.label())

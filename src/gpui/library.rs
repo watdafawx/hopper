@@ -1077,6 +1077,7 @@ impl LibraryView {
                 .background_spawn(async move { hopper::crashscan::last_crash(&r) })
                 .await;
             this.update(cx, |this, cx| {
+                crate::server_state::note_crash(&server, crash.is_some(), cx);
                 this.crashes.insert(server, crash);
                 cx.notify();
             })
@@ -1089,24 +1090,17 @@ impl LibraryView {
     /// why: the Server tab's reading when it has one, else the header's.
     fn server_state(&self, root: &Path, cx: &App) -> (Hsla, &'static str, Option<String>) {
         let panel = self.server.read(cx);
-        let crash = match panel.crash_of(root) {
+        let crash = match panel.crash_of(root, cx) {
             Some(c) => c.cloned(),
             None => self.crashes.get(root).cloned().flatten(),
         };
-        let ctl = panel.control().read(cx);
-        // The panel didn't answer: no state to show.
-        if ctl.cant_reach(root) {
-            return (cx.theme().muted_foreground, "unreachable", Some(format!("Can't reach {}", ctl.panel_name(cx))));
-        }
-        let store = self.store.read(cx);
-        let stats = ctl.stats_of(root).or_else(|| store.panel_stats(root));
-        let pinged = store.status(root).map(|s| matches!(s, hopper::server::Status::Online { .. }));
-        let busy = ctl.stats_of(root).and(ctl.busy());
-        let (color, word) = crate::server_control::state_of(stats, pinged, crash.is_some(), busy, cx);
-        let reason = crash
-            .filter(|_| word.starts_with("crashed"))
-            .map(|c| panel.crash_line(root, &c, cx));
-        (color, word, reason)
+        let look = crate::server_state::look(self.store.read(cx), root, cx);
+        let reason = match look.kind {
+            crate::server_state::Kind::Unreachable => Some(format!("Can't reach {}", panel.control().read(cx).panel_name(cx))),
+            crate::server_state::Kind::Crashed => crash.map(|c| panel.crash_line(root, &c, cx)),
+            _ => None,
+        };
+        (look.color(cx), look.kind.word(), reason)
     }
 
     /// The Server bar tab: the paired server (state dot, name, players and

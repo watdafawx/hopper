@@ -6,6 +6,7 @@ use crate::widgets::Clickable as _;
 use hopper::hopperd::is_remote_root;
 use crate::rigsync::SyncPanel;
 use crate::server_control::{ControlEvent, ServerControl};
+use crate::server_state::{self, Kind, Look};
 use crate::store::{Making, Store};
 use crate::widgets;
 use gpui_kit::assets::IconName;
@@ -20,41 +21,24 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::model::ModInfo;
-use hopper::panel::PanelStats;
 use hopper::server::{Manager, ServerInfo, Status, ping_text};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-/// The color of a server's state light: the panel's state when there is
-/// one, else whether the server answers pings.
-fn status_color(status: Option<&Status>, panel: Option<&PanelStats>, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match (panel, status) {
-        (Some(p), _) if p.progress.as_ref().is_some_and(|g| g.stuck) => theme.danger,
-        (Some(p), _) if p.crashed || p.wake_failed && !p.running => theme.danger,
-        (Some(p), _) if p.starting || p.stopping || p.updating || p.sleeping() => theme.warning,
-        // Running in the panel but not answering yet: still loading.
-        (Some(p), Some(Status::Online { .. })) if p.running => theme.success,
-        (Some(p), _) if p.running => theme.warning,
-        (Some(_), _) => theme.muted_foreground,
-        (None, Some(Status::Online { .. })) => theme.success,
-        (None, Some(Status::Offline)) => theme.muted_foreground,
-        (None, None) => theme.border,
-    }
-}
-
 /// The server's last ping as a status chip beside the state chips: the
 /// round trip (tinted by how good it is), "Didn't answer" in red, a spinner
-/// while a ping is on its way. Clicking pings again.
-fn ping_pill(store: &Entity<Store>, server: &ServerInfo, cx: &App) -> AnyElement {
+/// while a ping is on its way. Clicking pings again. `said`: the state pill
+/// already says it didn't answer, so this only offers to ping.
+fn ping_pill(store: &Entity<Store>, server: &ServerInfo, said: bool, cx: &App) -> AnyElement {
     let s = store.read(cx);
     let theme = cx.theme();
     let pinging = s.pinging(&server.root);
     let (color, text): (Hsla, SharedString) = match (pinging, s.status(&server.root)) {
         (true, _) => (theme.muted_foreground, "Pinging".into()),
         (_, None) => (theme.muted_foreground, "Ping".into()),
+        (_, Some(st)) if said && st.ms().is_none() => (theme.muted_foreground, "Ping again".into()),
         (_, Some(st)) => (
             widgets::ping_color(st.ms(), cx),
             match st.ms() {
@@ -182,23 +166,17 @@ fn motd_line(raw: &str, cx: &App) -> Option<Div> {
     )
 }
 
-/// The state word for a header pill: short, as the list's pills say it.
-fn short_state(status: Option<&Status>, panel: Option<&PanelStats>) -> String {
-    match (panel, status) {
-        (Some(p), _) if p.progress.is_some() => p.progress.as_ref().map(|g| g.pill()).unwrap_or_default(),
-        (Some(p), _) if p.wake_failed && !p.running => "Couldn't wake".into(),
-        (Some(p), _) if p.crashed => "Crashed".into(),
-        (Some(p), _) if p.starting => "Starting".into(),
-        (Some(p), _) if p.running => {
-            let up = p.up_text();
-            if up.is_empty() { "Running".into() } else { format!("Running · {}", up.trim_start_matches("Up ").trim_start_matches("up ")) }
+/// A list row's pill: the players while it runs, else the state's word.
+/// None for one that is just off (or only pinged): its light says it.
+fn list_pill(s: &Store, root: &std::path::Path, cx: &App) -> Option<(String, Look)> {
+    let look = server_state::look(s, root, cx);
+    match look.kind {
+        Kind::Unknown | Kind::Stopped | Kind::Sleeping | Kind::Offline | Kind::Online => None,
+        Kind::Running => {
+            let players = server_state::stats_now(s, root, cx).map(|p| format!("{}/{}", p.online, p.max));
+            Some((players.unwrap_or_else(|| look.label.clone()), look))
         }
-        (Some(p), _) if p.sleeping() && p.wakes_on_join => "Sleeping · wakes on join".into(),
-        (Some(p), _) if p.sleeping() => "Sleeping".into(),
-        (Some(_), _) => "Stopped".into(),
-        (None, Some(Status::Online { .. })) => "Online".into(),
-        (None, Some(Status::Offline)) => "Offline".into(),
-        (None, None) => "Checking".into(),
+        _ => Some((look.label.clone(), look)),
     }
 }
 
@@ -413,7 +391,7 @@ fn server_list(
                 arts.get(&srv.root).map(PathBuf::as_path),
                 &srv.name,
                 rems(2.5),
-                Some(status_color(s.status(&srv.root), s.panel_stats(&srv.root), cx)),
+                Some(server_state::look(s, &srv.root, cx).color(cx)),
                 cx,
             ))
             .child(
@@ -440,23 +418,17 @@ fn server_list(
                             // A stopped server is just the grey light on its
                             // picture; pills are for running, starting and
                             // failing ones.
-                            .when_some(s.panel_stats(&srv.root).filter(|p| p.running || p.starting || p.crashed), |r, p| {
-                                let live = p.running && !p.starting && !p.stopping && !p.crashed;
-                                let text = if let Some(g) = &p.progress {
-                                    g.pill()
-                                } else if live {
-                                    format!("{}/{}", p.online, p.max)
-                                } else {
-                                    p.state().to_string()
-                                };
-                                r.when_some(p.tps.filter(|_| live), |r, t| {
+                            .when_some(list_pill(s, &srv.root, cx), |r, (text, look)| {
+                                let live = look.kind == Kind::Running;
+                                let tps = server_state::stats_now(s, &srv.root, cx).filter(|_| live).and_then(|p| p.tps);
+                                r.when_some(tps, |r, t| {
                                     r.child(widgets::tps_chip(
                                         ElementId::Name(format!("tps:{}", srv.root.display()).into()),
                                         &t,
                                         cx,
                                     ))
                                 })
-                                .child(widgets::pill(text, status_color(s.status(&srv.root), Some(p), cx), live))
+                                .child(widgets::pill(text, look.color(cx), live))
                             }),
                     )
                     .child(
@@ -1138,7 +1110,7 @@ fn server_rail(
                     arts.get(&srv.root).map(PathBuf::as_path),
                     &srv.name,
                     rems(2.5),
-                    Some(status_color(s.status(&srv.root), s.panel_stats(&srv.root), cx)),
+                    Some(server_state::look(s, &srv.root, cx).color(cx)),
                     cx,
                 ))
                 .into_any_element()
@@ -2268,10 +2240,7 @@ impl ServersView {
             self.strip.update(cx, |st, cx| st.show(root.to_path_buf(), up, cx));
             notices.extend(self.strip.update(cx, |st, cx| st.notice(cx)));
         }
-        // The control polls this server every second or two; the store's
-        // copy is slower.
-        let fresh = self.control.read(cx).stats_of(root).cloned();
-        let pstats = fresh.or_else(|| self.store.read(cx).panel_stats(root).cloned());
+        let pstats = server_state::stats_now(self.store.read(cx), root, cx).cloned();
         let view = cx.entity().downgrade();
         notices.extend(crate::stuck::server_stuck_bar(&self.store, root, pstats.as_ref(), &self.control, move |rel, _, cx| {
             view.update(cx, |this, cx| this.see_crash(rel, cx)).ok();
@@ -2280,14 +2249,16 @@ impl ServersView {
     }
 
     /// The chip beside the run state pill: red "Crashed" or "Looks stuck ·
-    /// N min"; its notice's buttons are on its strip in the dock.
+    /// N min"; its notice's buttons are on its strip in the dock. None when
+    /// the pill itself says Crashed (a click on it finds the strip).
     fn run_chip(&self, root: &std::path::Path, notices: &[crate::notice_slot::Notice], cx: &mut Context<Self>) -> Option<crate::sync_chip::Chip> {
         let crashed = notices.iter().any(|n| n.id == "srv-crash");
-        let minutes = {
-            let fresh = self.control.read(cx).stats_of(root).cloned();
-            let stats = fresh.or_else(|| self.store.read(cx).panel_stats(root).cloned());
-            stats.and_then(|s| s.stuck).and_then(|r| hopper::syncchip::stuck_minutes(&r.headline))
-        };
+        if crashed && server_state::look(self.store.read(cx), root, cx).kind == Kind::Crashed {
+            return None;
+        }
+        let minutes = server_state::stats_now(self.store.read(cx), root, cx)
+            .and_then(|s| s.stuck.as_ref())
+            .and_then(|r| hopper::syncchip::stuck_minutes(&r.headline));
         let problem = if crashed { hopper::syncchip::RunProblem::Crashed } else { hopper::syncchip::RunProblem::Stuck { minutes } };
         let key = format!("server:{}", root.display());
         crate::notice_slot::run_chip(&key, &key, problem, notices)
@@ -2327,6 +2298,8 @@ impl ServersView {
         // flashes its strip.
         let mut chips = chips;
         let mut dock = None;
+        // The crash strip the state pill leads to, by its dock.
+        let mut crash_strip = None;
         if self.store.read(cx).sync_chip_preview.is_none() {
             let dock_key = format!("server:{}", s.root.display());
             let run_notices = self.run_notices(&s.root, cx);
@@ -2334,6 +2307,7 @@ impl ServersView {
             let at = chips.iter().take_while(|c| c.look.source.is_sync()).count();
             chips.splice(at..at, crate::notice_slot::chip(&dock_key, &page_notices));
             chips.splice(0..0, self.run_chip(&s.root, &run_notices, cx));
+            crash_strip = run_notices.iter().any(|n| n.id == "srv-crash").then(|| dock_key.clone());
             dock = crate::notice_slot::dock(&dock_key, run_notices.into_iter().chain(page_notices).collect(), window, cx);
         }
         // The paired pack's page, for the Overview.
@@ -2350,12 +2324,9 @@ impl ServersView {
             self.want_marker(s, cx);
         }
         let marker = self.pack_markers.borrow().get(&s.root).and_then(|(_, m)| m.clone()).flatten();
-        // The control polls this server every second or two; the store's
-        // copy is slower, so the header's pill follows the control's.
-        let fresh = self.control.read(cx).stats_of(&s.root).cloned();
         let store = self.store.read(cx);
-        let status = store.status(&s.root);
-        let pstats = fresh.or_else(|| store.panel_stats(&s.root).cloned());
+        let look = server_state::look(store, &s.root, cx);
+        let pstats = server_state::stats_now(store, &s.root, cx).cloned();
         let paired = store.paired(s).cloned();
         let remote = s.remote.is_some();
         let also = remote && (store.also_in_folder(s) || !matches!(s.manager, Manager::Unknown));
@@ -2508,10 +2479,21 @@ impl ServersView {
         };
         let theme = cx.theme().clone();
         // The header: like an instance's, with the server's picture.
-        let light = status_color(status, pstats.as_ref(), cx);
-        let mut pill_names: Vec<SharedString> = vec![short_state(status, pstats.as_ref()).into(), manager.into()];
+        let light = look.color(cx);
+        let state = widgets::pill(look.full(), light, true);
+        let state = match crash_strip.filter(|_| look.kind == Kind::Crashed) {
+            Some(dock_key) => state
+                .id("server-state")
+                .clickable(cx)
+                .hover(move |st| st.bg(light.opacity(0.2)))
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Show what happened").build(window, cx))
+                .on_click(move |_, _, cx| crate::notice_slot::flash(&dock_key, Some("srv-crash"), false, cx))
+                .into_any_element(),
+            None => state.into_any_element(),
+        };
+        let mut pill_names: Vec<SharedString> = vec![look.full().into(), manager.into()];
         let mut pills: Vec<AnyElement> = vec![
-            widgets::pill(short_state(status, pstats.as_ref()), light, true).into_any_element(),
+            state,
             widgets::pill(manager, theme.muted_foreground, false).into_any_element(),
         ];
         if also {
@@ -2525,16 +2507,18 @@ impl ServersView {
                 .into_any_element(),
             );
         }
-        // A panel that says it is stopped won't answer a ping: no chip that
-        // can only say so. A ping that failed is a problem, so it goes first:
+        // A server that is stopped or still starting won't answer a ping: no
+        // chip that can only say so. A ping that failed is a problem, so it goes first:
         // the pills fold from the end into "+N" and the first one never
         // folds, so the problem stays visible at any width.
-        if !pstats.as_ref().is_some_and(|p| !p.running && !p.starting) && self.store.read(cx).pingable(&server) {
-            let failed = !self.store.read(cx).pinging(&server.root)
+        if look.kind.worth_a_ping(pstats.is_some()) && self.store.read(cx).pingable(&server) {
+            let said = look.kind == Kind::Offline;
+            let failed = !said
+                && !self.store.read(cx).pinging(&server.root)
                 && self.store.read(cx).status(&server.root).is_some_and(|st| st.ms().is_none());
             let at = if failed { 0 } else { pills.len() };
             pill_names.insert(at, if failed { "Didn't answer" } else { "Ping" }.into());
-            pills.insert(at, ping_pill(&self.store, &server, cx));
+            pills.insert(at, ping_pill(&self.store, &server, said, cx));
         }
         let fact_texts: Vec<String> = [
             minecraft.as_ref().map(|v| format!("Minecraft {v}")),
