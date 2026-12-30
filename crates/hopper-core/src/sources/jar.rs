@@ -154,10 +154,18 @@ pub fn misfit(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
     if let Some(why) = loader_misfit(info, mc, loader) {
         return Some(why);
     }
-    if !mc.is_empty() && !info.minecraft.is_empty() && accepts(&info.minecraft, mc) == Some(false) {
+    if wrong_minecraft(info, mc, loader) {
         return Some(format!("This file is for Minecraft {}, not {mc}", info.minecraft));
     }
     None
+}
+
+fn wrong_minecraft(info: &JarInfo, mc: &str, loader: &str) -> bool {
+    !mc.is_empty()
+        && !info.minecraft.is_empty()
+        && accepts(&info.minecraft, mc) == Some(false)
+        // NeoForge loads a mod past its range's upper end.
+        && (loader != "neoforge" || crate::deps::too_old(&info.minecraft, mc))
 }
 
 fn loader_misfit(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
@@ -180,7 +188,7 @@ pub fn refuses(info: &JarInfo, mc: &str, loader: &str) -> Option<String> {
     if let Some(why) = loader_misfit(info, mc, loader) {
         return Some(why);
     }
-    if !mc.is_empty() && !info.minecraft.is_empty() && accepts(&info.minecraft, mc) == Some(false) {
+    if wrong_minecraft(info, mc, loader) {
         return Some(format!("This file says it needs Minecraft {}", plain_range(&info.minecraft)));
     }
     None

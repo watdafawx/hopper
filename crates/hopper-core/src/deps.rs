@@ -350,6 +350,12 @@ fn loaded_last_start(mods_dir: &Path) -> Option<(HashSet<String>, std::time::Sys
 }
 
 /// The enabled jars of a mods folder.
+/// Whether Sinytra Connector is among the enabled mods.
+pub fn connector_in(mods_dir: &Path) -> bool {
+    let jars = enabled_jars(mods_dir);
+    has_connector(&read_all(&jars.iter().collect::<Vec<_>>()))
+}
+
 fn enabled_jars(mods_dir: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(mods_dir)
         .into_iter()

@@ -347,6 +347,18 @@ Details").into()),
             .children(side_inline)
             .when(shader_on, |r| r.child(widgets::chip(theme.success).child("Active")))
             .children(where_chips)
+            // Added though its own metadata says it may not run here.
+            .when(!a.doubt.is_empty(), |r| {
+                let why: SharedString = a.doubt.clone().into();
+                let chip = widgets::chip(theme.warning);
+                r.child(
+                    div()
+                        .id(id("doubt"))
+                        .flex_none()
+                        .child(if fit.marks_short { chip.child(Icon::new(IconName::TriangleAlert).xsmall()) } else { chip.child("May not work") })
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(why.clone()).build(w, cx)),
+                )
+            })
             .when_some(also, |r, also| {
                 r.child(
                     div()

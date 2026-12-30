@@ -227,6 +227,10 @@ pub struct Addon {
     /// (a GitHub release, a Maven repo, a link): its updates come from there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<crate::sources::ModSource>,
+    /// Why the jar may not run here, in plain words; it was added anyway.
+    /// Empty for nearly every mod.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub doubt: String,
     /// For showing only: a loose pack file being looked up on CurseForge
     /// and Modrinth right now, so its row doesn't pass for an unknown file.
     #[serde(skip)]
@@ -1715,6 +1719,7 @@ fn import_curseforge(root: &Path) -> Option<Imported> {
             let f = a.installed_file.as_ref();
             Addon {
                 project_id: a.addon_id,
+                doubt: String::new(),
                 shown_as: 0,
                 was_project: 0,
                 file_id: f.map_or(0, |f| f.id),

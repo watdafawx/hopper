@@ -489,6 +489,8 @@ async fn list(
                 // No Modrinth tag on a jar a CurseForge pack ships.
                 "cf_shipped": hopper_core::instances::ships_with_cf_pack(inst.pack.as_ref(), pack_mod(&pack, a)),
                 "locked": a.locked, "file_id": id_str(a.file_id), "release_type": a.release_type,
+                // Added though its own metadata says it may not run here.
+                "doubt": a.doubt,
                 // A mod the pack ships gets its offer as `pack_update`
                 // (its row's own Update), never `update` (Update all).
                 "update": ups.get(&a.file_name.trim_end_matches(".disabled").to_lowercase()).filter(|u| !pack_offer(u)).cloned(),

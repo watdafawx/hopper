@@ -688,6 +688,12 @@ pub fn fit(file_name: &str, version: &str, mc: &str, loader: Loader) -> Fit {
     if !mcs.is_empty() && !mc.is_empty() {
         let hit = mcs.iter().any(|v| mc_matches(v, mc));
         if !hit {
+            // "coolmod-1.9.0.jar" of release "v1.9.0" counts the mod's own
+            // versions: the jar settles it.
+            let own = version.trim_start_matches(['v', 'V']);
+            if mcs.iter().all(|v| v == own && !name.contains(&format!("mc{v}"))) {
+                return Fit::Unknown;
+            }
             return Fit::Minecraft(mcs[0].clone());
         }
         return Fit::Good;
@@ -1151,17 +1157,14 @@ pub fn suggest(inst: &Instance, file_name: &str) -> Option<String> {
     jar::suggested_link(&jar::read(&path).ok()?)
 }
 
-/// Checks a downloaded source file: the stated sha256, then the jar's own
-/// metadata against the Minecraft and loader it is for. Returns its sha256.
+/// Checks a downloaded source file: the stated sha256, and that it is a
+/// jar. Returns its sha256.
 pub fn verify_download(path: &std::path::Path, f: &SrcFile) -> anyhow::Result<String> {
     let sha = sha256_file(path)?;
     if !f.digest.is_empty() && !f.digest.eq_ignore_ascii_case(&sha) {
         bail!("the download doesn't match the checksum the source lists, so Hopper didn't keep it");
     }
-    let info = jar::read(path)?;
-    if let Some(why) = jar::misfit(&info, &f.want_mc, &f.want_loader) {
-        bail!("{why}");
-    }
+    jar::read(path)?;
     Ok(sha)
 }
 

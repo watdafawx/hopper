@@ -281,6 +281,15 @@ fn jar_for_every_loader_with_service_files() {
 }
 
 #[test]
+fn a_mods_own_version_is_not_a_minecraft_version() {
+    let fit = |file: &str, tag: &str| super::fit(file, tag, "1.21.1", crate::cf::Loader::NeoForge);
+    assert_eq!(fit("coolmod-1.9.0.jar", "v1.9.0"), super::Fit::Unknown);
+    // Named as Minecraft, or a second number beside the mod's own.
+    assert!(matches!(fit("coolmod-mc1.9.jar", "v1.9"), super::Fit::Minecraft(_)));
+    assert!(matches!(fit("coolmod-1.20.1-2.0.jar", "v2.0"), super::Fit::Minecraft(_)));
+}
+
+#[test]
 fn jar_metadata() {
     let fabric = jar_with(&[(
         "fabric.mod.json",
@@ -313,7 +322,9 @@ versionRange="[1.21.1,1.21.2)"
     let info = jar::read_from(neo).unwrap();
     assert_eq!((info.mod_id.as_str(), info.minecraft.as_str()), ("ae2", "[1.21.1,1.21.2)"));
     assert_eq!(jar::misfit(&info, "1.21.1", "neoforge"), None);
-    assert!(jar::misfit(&info, "1.21.4", "neoforge").is_some());
+    // NeoForge loads past the upper end, and stops below the lower one.
+    assert_eq!(jar::misfit(&info, "1.21.4", "neoforge"), None);
+    assert!(jar::misfit(&info, "1.20.6", "neoforge").is_some());
     assert!(jar::misfit(&info, "1.21.1", "fabric").is_some());
 }
 

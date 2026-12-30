@@ -127,7 +127,21 @@ pub fn inspect(bytes: &[u8]) -> Result<JarInfo, Refusal> {
             meta = Some((i, m));
         }
     }
-    let Some((at, which)) = meta else { return Err(Refusal::NoModInfo) };
+    let Some((at, which)) = meta else {
+        // NeoForge and Forge also start jars that have no such file.
+        let loaders = crate::sources::jar::read_from(Cursor::new(bytes)).map(|i| i.loaders).unwrap_or_default();
+        let Some(kind) = loaders.first() else { return Err(Refusal::NoModInfo) };
+        return Ok(JarInfo {
+            size: bytes.len() as u64,
+            sha256: crate::javadl::sha256_hex(bytes),
+            kind: kind.to_string(),
+            mod_id: String::new(),
+            name: String::new(),
+            version: String::new(),
+            license_kind: classify(""),
+            license: String::new(),
+        });
+    };
     let mut text = String::new();
     {
         let e = zip.by_index(at).map_err(|_| Refusal::NotAJar)?;
@@ -303,6 +317,12 @@ mod tests {
         assert_eq!(inspect(&cut), Err(Refusal::NotAJar));
         // An exe with a jar's name is still an exe.
         assert_eq!(inspect(b"MZ\x90\x00 pretend this is a windows program, long enough to pass"), Err(Refusal::NotAJar));
+    }
+
+    #[test]
+    fn a_jar_the_loader_starts_without_metadata_is_a_mod() {
+        let z = make_zip(&[("META-INF/services/net.neoforged.neoforgespi.locating.IModFileCandidateLocator", b"a.Locator")]);
+        assert_eq!(inspect(&z).map(|j| j.kind), Ok("neoforge".into()));
     }
 
     #[test]

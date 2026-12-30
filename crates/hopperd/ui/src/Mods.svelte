@@ -995,6 +995,7 @@
                 {#if isNew(m) && !yours(m)}<span class="chip tag okc">New</span>{/if}
                 {#if yours(m)}<span class="yours" title="Not from the pack: you added this"><span class="own"><Plus size={10} />Your mod</span></span>{/if}
                 {#if isUnknown(m)}<span class="chip tag">Unknown</span>{/if}
+                {#if m.doubt}<span class="chip tag warnc" title={m.doubt}>May not work</span>{/if}
                 {#if SIDE_TAG[m.side]}<span class="chip tag {SIDE_TAG[m.side][1]}" title={fromMr(m) ? `${SIDE_TAG[m.side][0]}${fromMr(m)}` : undefined}>{SIDE_TAG[m.side][0]}</span>{/if}
                 {#if !(up && (vl || breaking))}
                   {#each cats.slice(0, 2) as c (c)}<span class="chip tag">{c}</span>{/each}

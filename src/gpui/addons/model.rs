@@ -156,7 +156,7 @@ fn inst_print(inst: &Instance) -> u64 {
     for a in &inst.addons {
         (a.project_id, a.shown_as, a.file_id, &a.file_name, &a.name, &a.author, &a.icon).hash(&mut h);
         (a.enabled, a.from_pack, a.locked, a.class_id, &a.env, &a.date_added).hash(&mut h);
-        (&a.mr_project, &a.page, &a.locked_version).hash(&mut h);
+        (&a.mr_project, &a.page, &a.locked_version, &a.doubt).hash(&mut h);
     }
     h.finish()
 }

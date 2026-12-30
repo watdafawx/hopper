@@ -34,6 +34,7 @@ pub fn addon_from(m: &cf::Mod, f: &cf::File, from_pack: bool) -> Addon {
         release_type: f.release_type,
         locked: false,
         cf_locked: false,
+        doubt: String::new(),
         locked_version: String::new(),
         requires: required_of(f),
         mr_project: f
@@ -232,9 +233,9 @@ pub fn best_file(
                 log::warn!("checking {} before install: {e:#}", f.file_name);
                 None
             }))
-        }))
+        })
+        .map(|better| better.unwrap_or(f).clone()))
         .transpose()
-        .map(|f| f.cloned())
 }
 
 /// [`best_file`]'s pick from a newest-first list: the newest release made
@@ -253,27 +254,25 @@ pub fn pick_update<'a>(files: &'a [cf::File], _mc: &str, max_release: u32, above
         .max_by_key(|f| f.id)
 }
 
-/// Automatic picks may recover from misleading tags; explicit file picks
-/// still go through `check_mixed_era` and report the refusal.
+/// Automatic picks may recover from misleading tags: `picked`, or an
+/// ordinary file instead of one whose jar says it can't run here. `None`
+/// when there is no such file.
 fn checked_pick<'a>(
     files: &'a [cf::File],
     picked: &'a cf::File,
     inst: &Instance,
     max_release: u32,
     verdict: impl FnOnce(&cf::File) -> anyhow::Result<Option<String>>,
-) -> anyhow::Result<&'a cf::File> {
+) -> anyhow::Result<Option<&'a cf::File>> {
     if picked.mixed_era(&inst.game_version)
-        && let Some(why) = verdict(picked)?
+        && verdict(picked)?.is_some()
     {
-        if let Some(f) = files.iter().find(|f| {
+        return Ok(files.iter().find(|f| {
             !f.mixed_era(&inst.game_version) && f.release_type <= max_release
                 && f.fits(&inst.game_version, loader_of(inst))
-        }) {
-            return Ok(f);
-        }
-        anyhow::bail!("{why}, so Hopper did not install it.");
+        }));
     }
-    Ok(picked)
+    Ok(Some(picked))
 }
 
 fn jar_refusal(inst: &Instance, info: &crate::sources::jar::JarInfo) -> Option<String> {
@@ -307,23 +306,26 @@ fn mixed_era_refusal(inst: &Instance, f: &cf::File) -> anyhow::Result<Option<Str
     }
 }
 
-/// Before a [`cf::File::mixed_era`] jar is placed: reads the jar itself and
-/// refuses it when its own metadata says it can't run here. The sites tag
-/// such a jar for 1.21 and 26.x alike, so only the jar knows. A jar whose
-/// metadata can't be read, or names no Minecraft version, is let through:
-/// its author lists it for this version. The download is removed when
-/// refused. Files a pack lists are left alone: its author ran them.
-fn check_mixed_era(inst: &Instance, f: &cf::File, from_pack: bool, dest: &std::path::Path) -> anyhow::Result<()> {
-    if from_pack || !f.mixed_era(&inst.game_version) {
-        return Ok(());
+/// Why a downloaded jar may not run here, when its own metadata says so.
+/// Only asked where the site's tags can't be trusted (a
+/// [`cf::File::mixed_era`] jar, a file from a mod's own source); files a
+/// pack lists ran for its author. The file is added either way.
+fn doubt(inst: &Instance, f: &cf::File, from_pack: bool, dest: &std::path::Path) -> Option<String> {
+    if from_pack || (f.source.is_none() && !f.mixed_era(&inst.game_version)) {
+        return None;
     }
-    let Ok(info) = crate::sources::jar::read(dest) else { return Ok(()) };
-    match jar_refusal(inst, &info) {
-        None => Ok(()),
-        Some(why) => {
-            let _ = fs::remove_file(dest);
-            anyhow::bail!("{why}, so Hopper did not install it.")
-        }
+    let mut info = crate::sources::jar::read(dest).ok()?;
+    // Sinytra Connector runs Fabric mods on NeoForge and Forge.
+    if info.loaders == ["fabric"] && crate::deps::connector_in(&inst.root.join("mods")) {
+        info.loaders.clear();
+    }
+    jar_refusal(inst, &info)
+}
+
+/// Says on the task that a mod went in but may not run.
+fn note_doubt(inst: &Instance, project: u64, job: &Job) {
+    if let Some(a) = inst.addons.iter().find(|a| a.project_id == project && !a.doubt.is_empty()) {
+        job.note(format!("{} was added, but may not work here. {}.", a.name, a.doubt));
     }
 }
 
@@ -366,6 +368,7 @@ fn put_file_outcome(
             inst.refresh();
             place_file(inst, m, f, from_pack, &dest)?;
             inst.save()?;
+            note_doubt(inst, m.id, job);
             Ok(FileInstall::Installed(f.file_name.clone()))
         }
         Fetched::Pending(mut p) => {
@@ -486,8 +489,8 @@ fn place_file(
     from_pack: bool,
     dest: &std::path::Path,
 ) -> anyhow::Result<()> {
-    check_mixed_era(inst, f, from_pack, dest)?;
     let mut new = addon_from(m, f, from_pack);
+    new.doubt = doubt(inst, f, from_pack, dest).unwrap_or_default();
     if let Some(s) = new.source.as_mut() {
         s.sha256 = crate::sources::sha256_file(dest)?;
     }
@@ -1507,7 +1510,7 @@ fn site_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
             let max = update_max(channel, a.release_type, list.iter().any(|f| f.release_type <= channel));
             let list: Vec<_> = list.into_iter().filter(|f| f.id > a.file_id && f.release_type <= max).collect();
             let picked = pick_update(&list, &inst.game_version, max, a.file_id)?;
-            checked_pick(&list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone()
+            checked_pick(&list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()??.clone()
         } else {
             f.clone()
         };
@@ -1692,7 +1695,7 @@ fn modrinth_updates(inst: &Instance) -> anyhow::Result<Vec<Update>> {
                 let end = list.iter().position(ver).unwrap_or(list.len());
                 let list = &list[..end];
                 let picked = list.iter().find(|f| f.release_type <= max)?;
-                f = checked_pick(list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()?.clone();
+                f = checked_pick(list, picked, inst, max, |f| mixed_era_refusal(inst, f)).ok()??.clone();
             }
             let id = f.modrinth.as_ref().map_or(v.id.as_str(), |m| m.version_id.as_str()).to_string();
             // Never a step back: the installed file may be newer than the
@@ -2093,13 +2096,12 @@ type Download = (cf::Mod, Update, bool, anyhow::Result<Fetched>);
 fn holds(inst: &Instance, fetched: &[Download], skip: Option<usize>) -> crate::deps::Holds {
     // Which of `fetched` each change is, so a held one can be skipped.
     let (mut at, mut changes) = (Vec::new(), Vec::new());
-    for (i, (m, u, from_pack, result)) in fetched.iter().enumerate() {
+    for (i, (m, u, _, result)) in fetched.iter().enumerate() {
         let Ok(Fetched::File(dest)) = result else { continue };
         if skip == Some(i) {
             continue;
         }
-        // A jar `place_file` will refuse isn't going in: it says why there.
-        if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) || check_mixed_era(inst, &u.file, *from_pack, dest).is_err() {
+        if moved_on(inst, u).is_some() || m.class_id != Some(cf::CLASS_MODS) {
             continue;
         }
         // A mod that wasn't installed comes in turned on.
@@ -2151,7 +2153,10 @@ fn place_fetched(
                     job.note(format!("{}: {why}", u.name));
                     Ok(false)
                 }
-                None => place_file(inst, &m, &u.file, from_pack, &dest).map(|_| true),
+                None => place_file(inst, &m, &u.file, from_pack, &dest).map(|_| {
+                    note_doubt(inst, m.id, job);
+                    true
+                }),
             },
             // Hopper's download window gets it; no note to act on.
             Fetched::Pending(p) => {
@@ -4614,7 +4619,7 @@ mod era_tests {
         let chosen = super::checked_pick(&files, picked, &inst, 1, |f| {
             assert_eq!(f.id, 8396885);
             Ok(Some("This file says it needs Minecraft 26.2 or newer".into()))
-        }).unwrap();
+        }).unwrap().unwrap();
         assert_eq!(chosen.id, 7375538);
     }
 
@@ -4625,7 +4630,7 @@ mod era_tests {
             let files: Vec<_> = towers().into_iter().filter(|f| f.fits("1.21.1", Loader::NeoForge) && f.id > above).collect();
             let picked = pick_update(&files, "1.21.1", 1, above).unwrap();
             let chosen = super::checked_pick(&files, picked, &inst, 1, |_| Ok(Some("Needs 26.2".into())));
-            assert_eq!(chosen.ok().map(|f| f.id), expected);
+            assert_eq!(chosen.unwrap().map(|f| f.id), expected);
         }
     }
 
@@ -4635,20 +4640,20 @@ mod era_tests {
         let files = vec![opengl(), file(6999999, "old.jar", &["1.21.1", "NeoForge"])];
         let info = crate::sources::jar::JarInfo { minecraft: "[1.20.5,)".into(), ..Default::default() };
         for picked in [pick_best(&files, "1.21.1"), pick_update(&files, "1.21.1", 1, 6999999)] {
-            let chosen = super::checked_pick(&files, picked.unwrap(), &inst, 1, |_| Ok(super::jar_refusal(&inst, &info))).unwrap();
+            let chosen = super::checked_pick(&files, picked.unwrap(), &inst, 1, |_| Ok(super::jar_refusal(&inst, &info))).unwrap().unwrap();
             assert_eq!(chosen.id, 7000001);
         }
     }
 
     #[test]
-    fn refusal_without_ordinary_release_keeps_message() {
+    fn refusal_without_ordinary_release_has_no_better_file() {
         let inst = game("1.21.1", "neoforge-21.1.200");
         let mut beta = file(6999999, "beta.jar", &["1.21.1", "NeoForge"]);
         beta.release_type = 2;
         let wrong_loader = file(6999998, "fabric.jar", &["1.21.1", "Fabric"]);
         let files = vec![opengl(), beta, wrong_loader];
-        let err = super::checked_pick(&files, &files[0], &inst, 1, |_| Ok(Some("Needs 26.2".into()))).unwrap_err();
-        assert_eq!(err.to_string(), "Needs 26.2, so Hopper did not install it.");
+        let chosen = super::checked_pick(&files, &files[0], &inst, 1, |_| Ok(Some("Needs 26.2".into()))).unwrap();
+        assert!(chosen.is_none());
     }
 
     #[test]
@@ -4660,7 +4665,7 @@ mod era_tests {
         beta.release_type = 2;
         // Modrinth ids do not order versions; the list is newest first.
         let files = vec![opengl(), alpha, beta, file(30, "older.jar", &["1.21.1", "NeoForge"])];
-        let chosen = super::checked_pick(&files, &files[0], &inst, 2, |_| Ok(Some("Needs 26.2".into()))).unwrap();
+        let chosen = super::checked_pick(&files, &files[0], &inst, 2, |_| Ok(Some("Needs 26.2".into()))).unwrap().unwrap();
         assert_eq!(chosen.id, 20);
     }
 
@@ -4863,12 +4868,11 @@ mod mixed_jar_tests {
     }
 
     #[test]
-    fn jar_that_needs_26_is_refused_and_removed() {
+    fn jar_that_needs_26_is_added_with_a_doubt() {
         let (inst, r, dest) = place("refused", "[26.1,)", false);
-        let msg = format!("{:#}", r.unwrap_err());
-        assert_eq!(msg, "This file says it needs Minecraft 26.1 or newer, so Hopper did not install it.");
-        assert!(!dest.exists(), "the download is removed");
-        assert!(inst.addons.is_empty());
+        r.unwrap();
+        assert!(dest.exists(), "the file is kept");
+        assert_eq!(inst.addons[0].doubt, "This file says it needs Minecraft 26.1 or newer");
         let _ = std::fs::remove_dir_all(&inst.root);
     }
 
