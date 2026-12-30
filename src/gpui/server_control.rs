@@ -30,8 +30,9 @@ use std::time::Duration;
 const POLL: Duration = Duration::from_secs(2);
 /// The same for only the instance header's dot.
 const POLL_IDLE: Duration = Duration::from_secs(30);
-/// After the panel couldn't be reached.
-const POLL_BACKOFF: Duration = Duration::from_secs(60);
+/// Pauses after a poll the panel didn't answer: the 1st, 2nd, ... in a row
+/// (the last one from there on).
+const RETRY_AFTER: [u64; 4] = [2, 5, 10, 30];
 
 /// Samples kept for the sparklines (a minute and a half at [`POLL`]).
 const HISTORY: usize = 45;
@@ -78,6 +79,8 @@ pub struct ServerControl {
     /// This server in the panel.
     id: Option<String>,
     stats: Option<Result<PanelStats, String>>,
+    /// The polls that failed since the panel last answered.
+    misses: Misses,
     /// When the panel last answered, for "last seen" when it stops.
     seen: Option<std::time::Instant>,
     /// Recent (CPU %, memory %) samples while running, oldest first, for
@@ -205,6 +208,7 @@ impl ServerControl {
             listed: None,
             id: None,
             stats: None,
+            misses: Misses::default(),
             seen: None,
             history: Default::default(),
             tps_history: Default::default(),
@@ -348,6 +352,7 @@ impl ServerControl {
         }
         self.id = None;
         self.stats = None;
+        self.misses = Misses::default();
         self.seen = None;
         self.history.clear();
         self.tps_history.clear();
@@ -371,22 +376,31 @@ impl ServerControl {
         let need_list = !matches!(self.listed, Some(Ok(_)));
         let p = panel.clone();
         self._poll = Some(cx.spawn(async move |this, cx| {
-            if need_list {
+            while need_list {
+                let p = p.clone();
+                let Ok(asked) = this.update(cx, |this, _| this.reads.ask()) else { return };
                 let r = cx
                     .background_spawn(async move { p.servers().map_err(|e| format!("{e:#}")) })
                     .await;
-                let ok = this
-                    .update(cx, |this, cx| {
-                        if let Some(root) = this.root.as_ref().filter(|_| r.is_err()) {
-                            server_state::note_unreachable(root, true, cx);
+                let Ok(again) = this.update(cx, |this, cx| {
+                    let again = r.is_err().then(|| this.misses.missed(asked, this.reads.asked));
+                    if again.is_none() {
+                        this.misses = Misses::default();
+                    }
+                    // One lost answer says nothing yet: it's asked again first.
+                    if again.is_none() || this.misses.shown() {
+                        if let Some(root) = &this.root {
+                            server_state::note_unreachable(root, again.is_some(), cx);
                         }
                         this.listed = Some(r);
                         cx.notify();
-                    })
-                    .is_ok();
-                if !ok {
+                    }
+                    again
+                }) else {
                     return;
-                }
+                };
+                let Some(wait) = again else { break };
+                cx.background_executor().timer(wait).await;
             }
             let found = this
                 .update(cx, |this, cx| {
@@ -474,8 +488,21 @@ impl ServerControl {
         let Some(root) = self.root.clone().filter(|_| self.reads.take(ticket)) else { return };
         // The store's copy catches up later; every view asks for this one.
         match &stats {
-            Ok(s) => server_state::note_sample(&root, s, cx),
-            Err(_) => server_state::note_unreachable(&root, true, cx),
+            Ok(s) => {
+                self.misses = Misses::default();
+                server_state::note_sample(&root, s, cx)
+            }
+            Err(_) => {
+                self.misses.missed(ticket, self.reads.asked);
+                // The pause counts from here, not from when it was asked: a
+                // poll that ran out of time took longer than the pause.
+                self.polled = std::time::Instant::now();
+                // One lost answer: what showed stays, and it's asked again soon.
+                if !self.misses.shown() {
+                    return;
+                }
+                server_state::note_unreachable(&root, true, cx)
+            }
         }
         // A start just finished: the last ping is from before it.
         let up = |s: &PanelStats| s.running && !s.starting;
@@ -559,8 +586,8 @@ impl ServerControl {
     /// whole log file less often), slow for only the header's dot, slower
     /// still when the panel didn't answer.
     fn wait(&self, cx: &App) -> Duration {
-        if matches!(self.stats, Some(Err(_))) {
-            return POLL_BACKOFF;
+        if let Some(wait) = self.misses.wait() {
+            return wait;
         }
         // A start or stop under way: its bar moves every second.
         let moving = self.busy(cx).is_some() || matches!(&self.stats, Some(Ok(s)) if s.progress.is_some());
@@ -2639,6 +2666,38 @@ impl Reads {
     }
 }
 
+/// Polls in a row that the panel didn't answer.
+#[derive(Default)]
+struct Misses {
+    n: usize,
+    /// How many reads were asked for when the last one failed.
+    asked: u64,
+}
+
+impl Misses {
+    /// The read `t` failed, with `asked` reads sent so far. Gives how long to
+    /// wait before the next. One sent before the last failure came back
+    /// belongs to the same moment and doesn't count again.
+    fn missed(&mut self, t: Ticket, asked: u64) -> Duration {
+        if self.n == 0 || t.n > self.asked {
+            self.n += 1;
+            self.asked = asked;
+        }
+        self.wait().unwrap_or_default()
+    }
+
+    /// Whether to say the panel can't be reached: from the second one on.
+    fn shown(&self) -> bool {
+        self.n >= 2
+    }
+
+    /// How long until the next poll; None while the panel answers.
+    fn wait(&self) -> Option<Duration> {
+        let i = self.n.checked_sub(1)?.min(RETRY_AFTER.len() - 1);
+        Some(Duration::from_secs(RETRY_AFTER[i]))
+    }
+}
+
 /// One server's command box: the line being typed, and the ones sent.
 #[derive(Default)]
 struct Draft {
@@ -2855,7 +2914,7 @@ mod console_tests {
 
 #[cfg(test)]
 mod control_tests {
-    use super::{Reads, Typed, question_parts, still_about};
+    use super::{Misses, Reads, Typed, question_parts, still_about};
     use hopper::panel::PanelAction;
     use std::path::Path;
 
@@ -2896,6 +2955,28 @@ mod control_tests {
         assert!(!r.take(before));
         let after = r.ask();
         assert!(r.take(after));
+    }
+
+    #[test]
+    fn one_missed_poll_is_asked_again_before_it_shows() {
+        let (mut r, mut m) = (Reads::default(), Misses::default());
+        assert_eq!((m.shown(), m.wait()), (false, None));
+        let mut waits = Vec::new();
+        for i in 0..6 {
+            let t = r.ask();
+            waits.push(m.missed(t, r.asked).as_secs());
+            assert_eq!(m.shown(), i > 0);
+        }
+        assert_eq!(waits, [2, 5, 10, 30, 30, 30]);
+        // Two reads on their way at once fail together: one miss.
+        let mut m = Misses::default();
+        let (a, b) = (r.ask(), r.ask());
+        m.missed(a, r.asked);
+        m.missed(b, r.asked);
+        assert!(!m.shown());
+        let c = r.ask();
+        m.missed(c, r.asked);
+        assert!(m.shown());
     }
 
     #[test]
