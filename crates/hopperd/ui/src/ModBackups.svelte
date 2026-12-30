@@ -45,6 +45,9 @@
   // History words it.
   const rollsBack = (files) =>
     files.some((f) => f.verb === 'updated') && files.every((f) => f.verb === 'updated' || f.verb === 'changed');
+  // Undoing a "put back" takes the files out again.
+  const doneWord = (files) =>
+    files.length && files.every((f) => f.verb === 'put back') ? 'Removed' : rollsBack(files) ? 'Rolled back' : 'Put back';
 
   // A removal whose very same file was added again since: nothing to put
   // back, and History drops the stale entry.
@@ -59,7 +62,7 @@
       const r = await post(`${base}/mod-backups/undo`, { when: set.when, name: file?.name ?? (single(set) ? set.files[0].name : null) });
       // A whole pack update is hundreds of files: counted, not listed.
       const what = r.restored.length > 3 ? `${r.restored.length} files` : r.restored.join(', ');
-      if (r.restored.length && r.pack?.state !== 'restored') say(`${rollsBack(undone) ? 'Rolled back' : 'Put back'} ${what}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
+      if (r.restored.length && r.pack?.state !== 'restored') say(`${doneWord(undone)} ${what}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
       sayAlready(r);
       for (const e of r.errors) say(e, true);
       // A whole pack update put back also puts back the pack's own record.
@@ -213,7 +216,7 @@
     busy = true;
     try {
       const r = await post(`${base}/mod-backups/undo`, { when: s.when, names: restOf(s).filter((f) => f.undo !== false).map((f) => f.name) });
-      if (r.restored.length) say(`Put back ${r.restored.length} file${r.restored.length === 1 ? '' : 's'}.${r.restart_needed ? ' Restart the server to load them.' : ''}`);
+      if (r.restored.length) say(`${doneWord(restOf(s))} ${r.restored.length} file${r.restored.length === 1 ? '' : 's'}.${r.restart_needed ? ' Restart the server to load them.' : ''}`);
       for (const e of r.errors) say(e, true);
       await load();
       if (r.restored.length) onChanged();
@@ -254,7 +257,7 @@
           }
         }
       }
-      if (restored.length) say(`${rollsBack(rows.map(([, f]) => f)) ? 'Rolled back' : 'Put back'} ${restored.length} file${restored.length === 1 ? '' : 's'}.${restart ? ' Restart the server to load it.' : ''}`);
+      if (restored.length) say(`${doneWord(rows.map(([, f]) => f))} ${restored.length} file${restored.length === 1 ? '' : 's'}.${restart ? ' Restart the server to load it.' : ''}`);
       await load();
       if (restored.length) onChanged();
     } catch (e) {

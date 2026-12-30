@@ -935,7 +935,7 @@ impl BackupsView {
         }
         let root = self.root.clone();
         let downloads = files.iter().any(|f| f.download);
-        let roll_back = all_updates(&files);
+        let (roll_back, takes_out) = (all_updates(&files), all_put_back(&files));
         // To see whether "Back to" or Undo all moves the version.
         let version = |s: &crate::store::Store| s.instance(&root).map(|i| (i.game_version.clone(), i.loader.clone()));
         let was = version(self.store.read(cx));
@@ -956,7 +956,7 @@ impl BackupsView {
                 };
                 undone(&this.store, &this.root, &done, cx);
                 if !pack_back(&pack_said) {
-                    this.say_put_back(&done, false, roll_back, window, cx);
+                    this.say_put_back(&done, false, roll_back, takes_out, window, cx);
                 }
                 this.changed(cx);
                 this.store.update(cx, |s, _| s.version_went_back(&this.root, was));
@@ -998,7 +998,7 @@ impl BackupsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let roll_back = all_updates(&files);
+        let (roll_back, takes_out) = (all_updates(&files), all_put_back(&files));
         let picked: Vec<(i64, Saved)> = files.into_iter().filter_map(|f| Some((self.when_of(&f)?, f))).collect();
         let downloads = picked.iter().any(|(_, f)| f.download);
         self.busy = Some(undo_busy(downloads, roll_back));
@@ -1048,7 +1048,7 @@ impl BackupsView {
                 this.busy = None;
                 let paths: Vec<std::path::PathBuf> = done.iter().map(std::path::PathBuf::from).collect();
                 if !pack_back(&pack_said) {
-                    this.say_put_back(&paths, restart, roll_back, window, cx);
+                    this.say_put_back(&paths, restart, roll_back, takes_out, window, cx);
                 }
                 if let Some((name, r)) = pack_said {
                     this.say_pack(&name, &r, restart, window, cx);
@@ -1069,12 +1069,16 @@ impl BackupsView {
         .detach();
     }
 
-    /// "Rolled back X" for an undone update, "Put back X" for a removal or a
-    /// config edit, "3 files" counted; with a restart hint for a running
-    /// server.
-    fn say_put_back(&self, done: &[std::path::PathBuf], restart: bool, roll_back: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// "Rolled back X" for an undone update, "Removed X" for an undone "put
+    /// back", "Put back X" for a removal or a config edit, "3 files" counted;
+    /// with a restart hint for a running server.
+    fn say_put_back(&self, done: &[std::path::PathBuf], restart: bool, roll_back: bool, takes_out: bool, window: &mut Window, cx: &mut Context<Self>) {
         let hint = if restart { ". Restart the server to load it." } else { "" };
-        let verb = if roll_back { "Rolled back" } else { "Put back" };
+        let verb = match (takes_out, roll_back) {
+            (true, _) => "Removed",
+            (_, true) => "Rolled back",
+            _ => "Put back",
+        };
         match done {
             [] => {}
             [one] => {
@@ -1452,6 +1456,11 @@ pub(crate) fn get_from_website(
         Ok(crate::store::Msg::added(changed, &before, Some(m.id)))
     });
     window.push_notification(Notification::info(hopper::undo::website_message(&w, true)), cx);
+}
+
+/// Undoing these takes the files out again: each was put back by an Undo.
+fn all_put_back(files: &[Saved]) -> bool {
+    !files.is_empty() && files.iter().all(|f| f.verb() == "put back")
 }
 
 /// Whether Undo is a roll back: updates, with the configs a pack update
