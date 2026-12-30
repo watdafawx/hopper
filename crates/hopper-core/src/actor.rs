@@ -1711,6 +1711,23 @@ mod tests {
     }
 
     #[test]
+    fn hoppers_copy_of_curseforges_file_is_not_in_history() {
+        let root = instance("cf-copy");
+        let cf = crate::cf_instance::CF_FILE;
+        let d = root.join(crate::sync::BACKUP_DIR).join("1000");
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join(cf), "{}").unwrap();
+        assert!(crate::backups::history(&root).is_empty());
+        assert_eq!(crate::backups::count_since(&root, 0), (0, 0));
+        // One the player's own edit set aside is their change.
+        fs::write(root.join(cf), "{}").unwrap();
+        crate::sync::backup_into(&root, &root.join(cf)).unwrap();
+        assert_eq!(entries(&root).iter().map(|f| f.restore_to.as_str()).collect::<Vec<_>>(), [cf]);
+        assert_eq!(crate::backups::count_since(&root, 0).0, 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn a_sync_names_only_the_mods_it_changed() {
         record_in_tests();
         let root = instance("sync");

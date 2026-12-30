@@ -866,6 +866,20 @@ fn is_bookkeeping(name: &str) -> bool {
     matches!(name, ORIGINS | IDS | CHECKED | REASON | PACK | MINECRAFT | SETTINGS | VERDICTS | crate::actor::WHO_FILE)
 }
 
+/// Whether `name` in the History folder `dir` is Hopper's own safety copy of
+/// the CurseForge app's file ([`crate::cf_instance`]), made when Hopper tells
+/// that app about a new loader or pack version. Nobody's change: it read
+/// "Removed config/minecraftinstance.json", with an Undo that put the file
+/// where nothing reads it. One a player's own edit set aside has its origin
+/// noted, and shows.
+fn is_cf_copy(dir: &Path, name: &str) -> bool {
+    name == crate::cf_instance::CF_FILE
+        && !fs::read(dir.join(ORIGINS))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&b).ok())
+            .is_some_and(|o| o.contains_key(name))
+}
+
 /// Beside a History folder's files: which settings a friend's shared
 /// settings changed in each file (`configsync`), so History can say
 /// "Item list on the left: false to true" rather than only the file.
@@ -1681,7 +1695,11 @@ pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
             .into_iter()
             .flatten()
             .flatten()
-            .any(|f| !is_bookkeeping(&f.file_name().to_string_lossy()));
+            .any(|f| {
+                let name = f.file_name();
+                let name = name.to_string_lossy();
+                !is_bookkeeping(&name) && !is_cf_copy(&e.path(), &name)
+            });
         if !has_file {
             continue;
         }
@@ -2029,7 +2047,7 @@ fn walk(
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if is_bookkeeping(&name) || name == crate::actor::RECORDS_FILE {
+        if is_bookkeeping(&name) || name == crate::actor::RECORDS_FILE || (dir == base && is_cf_copy(dir, &name)) {
             continue;
         }
         if is_dir_entry(&e) {
