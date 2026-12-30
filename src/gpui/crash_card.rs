@@ -1193,8 +1193,11 @@ fn ai_note<V: CardHost>(this: &V, s: &Shown, k: &str, cx: &App) -> Option<AnyEle
     }
     let _ = s;
     Some(
-        widgets::caption("Uploads the crash report and the log to mclo.gs, with your user folder and player name hidden, and copies a question with the links.", cx)
-            .whitespace_normal()
+        // Not a caption: those stay on one line, and this has to be read whole.
+        div()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child("Uploads the crash report and the log to mclo.gs, with your user folder and player name hidden, and copies a question with the links.")
             .into_any_element(),
     )
 }

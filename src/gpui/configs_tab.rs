@@ -199,7 +199,13 @@ fn list_width(room: Option<f32>) -> f32 {
 
 #[cfg(test)]
 mod list_width_tests {
-    use super::list_width;
+    use super::{list_width, search_hint};
+
+    #[test]
+    fn the_search_hint_never_counts_zero_mods() {
+        assert_eq!(search_hint(0), "Search configs");
+        assert_eq!(search_hint(1204), "Search 1,204 mods");
+    }
 
     #[test]
     fn list_gives_way_before_the_editor() {
@@ -941,7 +947,7 @@ impl Render for ConfigsTab {
         let mods_n = idx.by_owner.len();
         if self.placeholder_total != Some(mods_n) {
             self.placeholder_total = Some(mods_n);
-            self.search.update(cx, |s, cx| s.set_placeholder(format!("Search {} mods", fmt_n(mods_n)), window, cx));
+            self.search.update(cx, |s, cx| s.set_placeholder(search_hint(mods_n), window, cx));
         }
         // A server compares with nothing; an instance with its linked server.
         let linked = if self.server.is_some() { None } else { self.store.read(cx).server_of(&root).cloned() };
@@ -1122,6 +1128,15 @@ impl Render for ConfigsTab {
                     .child(div().flex_1().min_w_0().h_full().child(right)),
             )
             .into_any_element()
+    }
+}
+
+/// The search box's hint. No file named after a mod: "Search 0 mods" over a
+/// full list read as if there was nothing to find.
+fn search_hint(mods: usize) -> String {
+    match mods {
+        0 => "Search configs".to_string(),
+        n => format!("Search {} mods", fmt_n(n)),
     }
 }
 

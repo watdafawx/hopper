@@ -943,19 +943,17 @@ impl Render for BackupsView {
             .min_w_0()
             .when(filled || peek.is_some(), |c| c.h(room))
             .gap_3()
-            .child(
+            // A server has no snapshots: a lone "History" tab under the
+            // title "History" says nothing.
+            .when(!server, |c| c.child(
                 h_flex()
                     .gap_2()
                     .child(widgets::underline_tabs(
                         "backups-mode",
-                        if server {
-                            vec![("History".into(), self.sets_loaded.then_some(self.sets.len()))]
-                        } else {
-                            vec![
-                                ("History".into(), self.sets_loaded.then_some(self.sets.len())),
-                                ("Snapshots".into(), self.snaps.as_ref().map(|_| n_snaps)),
-                            ]
-                        },
+                        vec![
+                            ("History".into(), self.sets_loaded.then_some(self.sets.len())),
+                            ("Snapshots".into(), self.snaps.as_ref().map(|_| n_snaps)),
+                        ],
                         if snaps_mode { 1 } else { 0 },
                         cx.listener(|this, ix: &usize, _, cx| {
                             this.mode = if *ix == 0 { Mode::History } else { Mode::Snapshots };
@@ -975,7 +973,7 @@ impl Render for BackupsView {
                                 .on_click(cx.listener(|this, _, window, cx| this.take_snapshot(window, cx))),
                         )
                     }),
-            )
+            ))
             // Wraps: the sentence is two lines in a dialog this wide, and a
             // truncated one lost the part about configs.
             .when(!tight || self.busy.is_some(), |c| c.child(div().text_sm().text_color(cx.theme().muted_foreground).child(intro)))
