@@ -190,6 +190,9 @@ pub struct Report {
     pub turned_on: usize,
     /// Each file that failed: which mod, which file, and why.
     pub failed: Vec<String>,
+    /// Mods only the server has that stayed, by name: they weren't among the
+    /// ones the player agreed to remove.
+    pub kept: Vec<String>,
     /// What happened to the panel's own launch command, if anything.
     pub panel: Option<String>,
     /// The mods it changed, by name, for the summary.
@@ -236,6 +239,12 @@ impl Changes {
 }
 
 impl Report {
+    /// Says which mods stayed because nobody agreed to remove them.
+    pub fn kept_line(&self) -> Option<String> {
+        let it = if self.kept.len() == 1 { "it" } else { "them" };
+        (!self.kept.is_empty()).then(|| format!("Kept {} on the server: you weren't asked about removing {it}", crate::words::names(&self.kept, 3)))
+    }
+
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some((from, to)) = &self.loader {
@@ -244,7 +253,7 @@ impl Report {
         let line = self.changes.line();
         if !line.is_empty() {
             parts.push(line);
-        } else if self.failed.is_empty() {
+        } else if self.failed.is_empty() && self.kept.is_empty() {
             parts.push("Mods already match the pack".to_string());
         }
         if self.fetched > 0 {
@@ -257,6 +266,7 @@ impl Report {
         if !self.failed.is_empty() {
             parts.push(format!("{} failed", crate::words::count(self.failed.len(), "file")));
         }
+        parts.extend(self.kept_line());
         if let Some(p) = &self.panel {
             parts.push(p.clone());
         }
@@ -556,7 +566,11 @@ pub fn sync_diff(
     server: &[crate::model::ModInfo],
     hidden: &std::collections::HashSet<String>,
 ) -> Vec<crate::model::DiffEntry> {
-    let mut diff = crate::rigsync::diff_mods(client, server);
+    whole_sync(crate::rigsync::diff_mods(client, server), hidden)
+}
+
+/// The rows of a comparison as a sync of the whole server goes by them.
+fn whole_sync(mut diff: Vec<crate::model::DiffEntry>, hidden: &std::collections::HashSet<String>) -> Vec<crate::model::DiffEntry> {
     // "Never sync" mods: neither copied nor removed.
     diff.retain(|d| !crate::rigsync::is_hidden(d, hidden));
     // Mods only the server has that keep the pack from joining go too (to
@@ -568,6 +582,34 @@ pub fn sync_diff(
         }
     }
     diff
+}
+
+/// The server's jars a sync of the whole server removes, going by `diff` (a
+/// comparison the player sees): what [`update_server`] may remove once they
+/// agree.
+pub fn removals(diff: &[crate::model::DiffEntry], hidden: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
+    whole_sync(diff.to_vec(), hidden)
+        .iter()
+        .filter(|d| d.action == crate::model::DiffAction::DeleteFromServer)
+        .filter_map(|d| d.server.as_ref())
+        .map(|m| file_key(Path::new(&m.file_name)))
+        .collect()
+}
+
+/// Takes the removals nobody agreed to out of `diff`: the server can have
+/// got a mod since the comparison the player saw. Returns their names.
+fn keep_unasked(diff: &mut [crate::model::DiffEntry], removes: Option<&std::collections::HashSet<String>>) -> Vec<String> {
+    use crate::model::DiffAction;
+    let Some(agreed) = removes else { return Vec::new() };
+    let mut kept = Vec::new();
+    for d in diff.iter_mut().filter(|d| d.action == DiffAction::DeleteFromServer) {
+        let Some(m) = &d.server else { continue };
+        if !agreed.contains(&file_key(Path::new(&m.file_name))) {
+            kept.push(if d.mod_name.is_empty() { m.file_name.clone() } else { d.mod_name.clone() });
+            d.action = DiffAction::Skip;
+        }
+    }
+    kept
 }
 
 /// What a running [`update_server_watched`] tells about the comparison rows
@@ -585,17 +627,21 @@ pub enum SyncRow<'a> {
 /// ping. A `panel` that keeps
 /// its own launch command (Crafty's Server Execution Command) is pointed at
 /// the new loader too, or it would keep starting the old one.
+/// `removes`: the jars only the server has that may go ([`removals`]); any
+/// other stays and is named in the report. `None` when the player agreed to
+/// all of them going, whichever they are.
 pub fn update_server(
     server: &ServerInfo,
     inst: &Instance,
     host: &str,
     sync_anyway: &std::collections::HashSet<u64>,
     hidden: &std::collections::HashSet<String>,
+    removes: Option<&std::collections::HashSet<String>>,
     java: &Path,
     panel: Option<&dyn crate::panel::ServerPanel>,
     job: &Job,
 ) -> anyhow::Result<Report> {
-    update_server_watched(server, inst, host, sync_anyway, hidden, java, panel, job, &|_| {})
+    update_server_watched(server, inst, host, sync_anyway, hidden, removes, java, panel, job, &|_| {})
 }
 
 /// [`update_server`], telling `rows` how each mod it changes is going.
@@ -605,6 +651,7 @@ pub fn update_server_watched(
     host: &str,
     sync_anyway: &std::collections::HashSet<u64>,
     hidden: &std::collections::HashSet<String>,
+    removes: Option<&std::collections::HashSet<String>>,
     java: &Path,
     panel: Option<&dyn crate::panel::ServerPanel>,
     job: &Job,
@@ -651,7 +698,8 @@ pub fn update_server_watched(
     // Read by the panel when the server is on a Hopper Server. The ones
     // turned off there count: the server follows the pack's on / off too.
     let theirs = crate::rigsync::server_mods_with_off(server)?;
-    let diff = sync_diff(&client, &theirs, hidden);
+    let mut diff = sync_diff(&client, &theirs, hidden);
+    report.kept = keep_unasked(&mut diff, removes);
     let ops = crate::sync::plan(&diff, &inst.mods_dir(), &server.mods_dir());
     job.detail(format!("Syncing {}", crate::words::count(ops.len(), "file")));
     if let Some(r) = &server.remote {
@@ -788,6 +836,35 @@ mod tests {
         assert!(rewrite_version(BAT, "9.9.9", "1").is_none());
     }
 
+    /// A mod put on the server after the comparison the player saw: nobody
+    /// was asked about it, so the sync leaves it and says so.
+    #[test]
+    fn a_sync_only_removes_the_mods_the_player_saw() {
+        let m = |id: &str| crate::model::ModInfo { mod_id: id.into(), mod_name: id.into(), file_name: format!("{id}-1.0.jar"), version: "1.0".into(), ..Default::default() };
+        let none = Default::default();
+        let pack = [m("shared")];
+        let run = |server: &[crate::model::ModInfo], removes: Option<&std::collections::HashSet<String>>| {
+            let mut diff = sync_diff(&pack, server, &none);
+            let kept = keep_unasked(&mut diff, removes);
+            let mut gone: Vec<String> = crate::sync::plan(&diff, Path::new("c"), Path::new("s")).iter().map(|op| file_key(op_path(op))).collect();
+            gone.sort();
+            (gone, kept)
+        };
+        let later = [m("shared"), m("seen"), m("late")];
+
+        // Nothing to remove on screen, so it never asked.
+        let shown = removals(&crate::rigsync::diff_mods(&pack, &later[..1]), &none);
+        assert_eq!(run(&later, Some(&shown)), (vec![], vec!["late".to_string(), "seen".to_string()]));
+        // Asked about one of them.
+        let shown = removals(&crate::rigsync::diff_mods(&pack, &later[..2]), &none);
+        let (gone, kept) = run(&later, Some(&shown));
+        assert_eq!((gone, &kept), (vec!["seen-1.0.jar".to_string()], &vec!["late".to_string()]));
+        let r = Report { kept, ..Default::default() };
+        assert_eq!(r.summary(), "Kept late on the server: you weren't asked about removing it");
+        // Asked about every mod only the server has.
+        assert_eq!(run(&later, None).0.len(), 2);
+    }
+
     /// With `..` in it, the file it would start could already be there: that
     /// must not pass for an installed version.
     #[test]
@@ -861,6 +938,7 @@ mod tests {
             turned_off: 0,
             turned_on: 0,
             failed: vec![],
+            kept: vec![],
             panel: None,
             changes: Changes::default(),
             fetched: 0,
@@ -966,7 +1044,7 @@ fn remote_loader_live() {
     let inst_root = std::env::temp_dir().join("hopper-remote-loader-inst");
     fs::create_dir_all(inst_root.join("mods")).unwrap();
     let inst = Instance { root: inst_root, loader: format!("neoforge-{}", p[3]), ..Default::default() };
-    let u = update_server(&server, &inst, "127.0.0.1", &Default::default(), &Default::default(), Path::new("java"), None, &job);
+    let u = update_server(&server, &inst, "127.0.0.1", &Default::default(), &Default::default(), None, Path::new("java"), None, &job);
     println!("update_server: {:?}", u.map(|r| r.summary()));
     println!("after: {:?}", server_neoforge(&server.root));
 }

@@ -200,7 +200,10 @@ pub fn client_mods(inst: &Instance, sync_anyway: &HashSet<u64>) -> anyhow::Resul
     // What Modrinth and the jars say about mods CurseForge doesn't tag
     // (cached, so mostly free after the annotation above).
     crate::modsides::look_up(inst);
-    let tagged = settle_sides(&mut client, inst, sync_anyway);
+    let mut tagged = settle_sides(&mut client, inst, sync_anyway);
+    tagged.extend(note.tagged.iter().cloned());
+    // The jar says client too: then it isn't only the site's word.
+    tagged.retain(|f| crate::modsides::jar_side(&inst.mods_dir().join(f)) != "client");
     for m in client.iter_mut().filter(|m| m.off) {
         m.wont_sync = Some(TURNED_OFF.into());
     }
@@ -222,7 +225,7 @@ fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64
             m.wont_sync = Some(match s.from {
                 From::CurseForge => "Tagged client-only on CurseForge",
                 From::Modrinth => "Client-only on Modrinth",
-                From::Jar => "Client-only (from the jar)",
+                From::Jar => crate::serverpack::FROM_JAR,
             }.into());
         }
         if s.is("client") && s.from != From::Jar {
@@ -241,7 +244,7 @@ fn settle_sides(mods: &mut [ModInfo], inst: &Instance, sync_anyway: &HashSet<u64
 fn keep_needed(mods: &mut [ModInfo], mods_dir: &Path, tagged: &HashSet<String>) {
     let files = |held: bool| -> Vec<String> {
         mods.iter()
-            .filter(|m| !m.off && (m.side != "client" || tagged.contains(&m.file_name)) && m.wont_sync.is_some() == held)
+            .filter(|m| !m.off && (m.side != "client" || tagged.contains(&m.file_name)) && (m.wont_sync.is_some() || m.side == "client") == held)
             .map(|m| m.file_name.clone())
             .collect()
     };
@@ -2413,6 +2416,51 @@ mod tests {
         keep_needed(&mut mods, tmp.path(), &tagged);
         assert_eq!((mods[1].wont_sync.as_deref(), mods[1].side.as_str()), (None, "both"));
         assert_eq!((mods[2].wont_sync.is_some(), mods[2].side.as_str()), (true, "client"), "nothing needs it");
+    }
+
+    /// The whole way, from the mods folder: added mods whose CurseForge file
+    /// is tagged client get their side while they're looked up.
+    #[test]
+    fn a_needed_library_a_site_tags_client_is_synced_from_the_folder() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut pack = inst_at("Pack", "");
+        pack.root = tmp.path().to_path_buf();
+        std::fs::create_dir_all(pack.mods_dir()).unwrap();
+        let needs = |ids: &[&str]| ids.iter().map(|d| format!("[[dependencies.user]]\nmodId=\"{d}\"\ntype=\"required\"\n")).collect::<String>();
+        let client_jar = "[[dependencies.jarclient]]\nmodId=\"minecraft\"\ntype=\"required\"\nside=\"CLIENT\"\n".to_string();
+        for (i, (id, file, env, toml)) in [
+            ("user", "user.jar", "both", needs(&["lib", "jarclient", "offlib", "neverlib"])),
+            ("lib", "lib.jar", "client", String::new()),
+            ("shade", "shade.jar", "client", String::new()),
+            ("jarclient", "jarclient.jar", "client", client_jar),
+            ("offlib", "offlib.jar.disabled", "client", String::new()),
+            ("neverlib", "neverlib.jar", "client", String::new()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(pack.mods_dir().join(file)).unwrap());
+            z.start_file("META-INF/neoforge.mods.toml", zip::write::SimpleFileOptions::default()).unwrap();
+            write!(z, "modLoader=\"javafml\"\n[[mods]]\nmodId=\"{id}\"\nversion=\"1.0\"\n{toml}").unwrap();
+            z.finish().unwrap();
+            pack.addons.push(crate::instances::Addon {
+                project_id: 9_400_001 + i as u64,
+                file_name: file.trim_end_matches(".disabled").into(),
+                name: id.into(),
+                env: env.into(),
+                enabled: !file.ends_with(".disabled"),
+                class_id: crate::cf::CLASS_MODS,
+                ..Default::default()
+            });
+        }
+        let (mods, _) = client_mods(&pack, &HashSet::new()).unwrap();
+        let diff = crate::server_update::sync_diff(&mods, &[], &HashSet::from(["neverlib".to_string()]));
+        let mut sent: Vec<&str> = diff.iter().filter(|d| d.action == DiffAction::CopyToServer).filter_map(|d| Some(d.client.as_ref()?.file_name.as_str())).collect();
+        sent.sort();
+        // Not the one nothing needs, the one whose jar says client, the one
+        // turned off, or the one on "Never sync".
+        assert_eq!(sent, ["lib.jar", "user.jar"], "{mods:?}");
     }
 
     #[test]

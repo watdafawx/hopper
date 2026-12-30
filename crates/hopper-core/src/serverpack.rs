@@ -82,7 +82,10 @@ pub(crate) fn cf_slug(page: &str) -> Option<&str> {
     (!slug.is_empty()).then_some(slug)
 }
 
-/// What [`annotate`] found out, for the UI.
+/// Why a mod whose own jar says client stays off the server.
+pub(crate) const FROM_JAR: &str = "Client-only (from the jar)";
+
+/// What [`annotate`] found out.
 #[derive(Clone, Debug, Default)]
 pub struct Annotation {
     /// Pack mods marked won't-sync.
@@ -91,6 +94,9 @@ pub struct Annotation {
     pub server_pack_jars: Option<usize>,
     /// Why the server pack was not used, if it wasn't.
     pub note: Option<String>,
+    /// Files whose side is "client" only because a site's tag says so, not
+    /// their jar.
+    pub tagged: HashSet<String>,
 }
 
 /// A side the scan of the jar left open or only guessed. Reading the jar
@@ -186,6 +192,9 @@ fn annotate_with(
                 guessed.insert(m.file_name.clone(), (s.clone(), "Client-only on Modrinth"));
             } else {
                 m.side = s.clone();
+                if m.side == "client" {
+                    out.tagged.insert(m.file_name.clone());
+                }
             }
         }
     }
@@ -235,7 +244,7 @@ fn annotate_with(
             continue;
         };
         if tracked.is_some() {
-            guessed.insert(m.file_name.clone(), (side, "Client-only (from the jar)"));
+            guessed.insert(m.file_name.clone(), (side, FROM_JAR));
         } else {
             m.side = side;
         }
@@ -257,6 +266,9 @@ fn annotate_with(
             let anyway = side == "client" && sync_anyway.contains(&a.project_id);
             if side == "client" && !anyway {
                 m.wont_sync = Some(why.into());
+                if why != FROM_JAR {
+                    out.tagged.insert(m.file_name.clone());
+                }
             }
             if !anyway {
                 m.side = side;
@@ -739,6 +751,7 @@ mod tests {
         let a = annotate_with(&mut mods, &inst, &HashSet::new(), &gone, &modrinth, &no_slugs, &no_jar);
         assert_eq!(mods[0].wont_sync.as_deref(), Some("Client-only on Modrinth"));
         assert_eq!(mods[0].side, "client");
+        assert_eq!(a.tagged, HashSet::from(["ipn.jar".to_string()]));
         // CurseForge's own tag says the server needs it: it outranks Modrinth.
         assert_eq!(mods[1].wont_sync, None);
         // Nobody knows: it goes along, as before.
@@ -805,7 +818,8 @@ mod tests {
         let jar = |_: &std::path::Path| Some("client".to_string());
 
         let mut mods = fresh();
-        annotate_with(&mut mods, &inst, &HashSet::new(), &gone, &modrinth, &no_slugs, &jar);
+        let a = annotate_with(&mut mods, &inst, &HashSet::new(), &gone, &modrinth, &no_slugs, &jar);
+        assert!(a.tagged.is_empty(), "the jar's word is no site's tag");
         // Tracked, on neither site: a won't-sync the user can override.
         assert_eq!(mods[0].wont_sync.as_deref(), Some("Client-only (from the jar)"));
         assert_eq!(mods[0].side, "client");

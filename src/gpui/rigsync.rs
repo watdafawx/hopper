@@ -1390,10 +1390,11 @@ impl SyncPanel {
             run: Rc::new(move |window, cx| {
                 view.update(cx, |this, cx| match this.pair(cx) {
                     Some((server, inst)) if !behind && removes => {
-                        let counts = whole_counts(this.whole(cx).into_iter());
-                        confirm_sync_mods(&this.store, server, inst, None, Some(counts), true, window, cx)
+                        let shown = this.whole_shown(cx);
+                        confirm_sync_mods(&this.store, server, inst, None, Some(shown), true, window, cx)
                     }
-                    Some((server, inst)) if !behind => start_update(&this.store, server, inst, true, cx),
+                    // Not asked, so nothing only the server has may go.
+                    Some((server, inst)) if !behind => start_update(&this.store, server, inst, Some(HashSet::new()), true, cx),
                     _ => this.confirm_update(window, cx),
                 })
             }),
@@ -1752,8 +1753,17 @@ impl SyncPanel {
         let Some((server, inst)) = self.pair(cx) else {
             return;
         };
-        let counts = whole_counts(self.whole(cx).into_iter());
-        confirm_update_with(&self.store, server, inst, (!counts.is_empty()).then_some(counts), window, cx);
+        let shown = Some(self.whole_shown(cx)).filter(|s| !s.counts.is_empty());
+        confirm_update_with(&self.store, server, inst, shown, window, cx);
+    }
+
+    /// What a whole sync does, going by the comparison on screen.
+    fn whole_shown(&self, cx: &App) -> Shown {
+        let removes = match &self.diff {
+            Some(Ok(d)) => hopper::server_update::removals(d, &self.never_list(cx)),
+            _ => HashSet::new(),
+        };
+        Shown { counts: whole_counts(self.whole(cx).into_iter()), removes }
     }
 
     /// "Never sync" asks first: the picked mods go on the list that leaves
@@ -4370,6 +4380,14 @@ fn whole_counts(groups: impl Iterator<Item = Group>) -> String {
     counts_text(groups.filter(|g| Show::Needs.has(*g)))
 }
 
+/// What a whole sync does, as the question before it says it.
+struct Shown {
+    /// See [`counts_text`].
+    counts: String,
+    /// The jars only the server has that go.
+    removes: HashSet<String>,
+}
+
 /// The Start menu's entry while the server isn't in step with its pack.
 fn start_first_label(differs: bool, removes: bool, behind: bool) -> Option<&'static str> {
     match (behind, differs) {
@@ -4408,11 +4426,11 @@ pub fn confirm_update_server(store: &Entity<Store>, server: ServerInfo, inst: In
 }
 
 /// [`confirm_update_server`] that also says how many mods it adds, updates
-/// and removes (`counts`, see [`counts_text`]), when they were compared.
-fn confirm_update_with(store: &Entity<Store>, server: ServerInfo, inst: Instance, counts: Option<String>, window: &mut Window, cx: &mut App) {
+/// and removes (`shown`), when they were compared.
+fn confirm_update_with(store: &Entity<Store>, server: ServerInfo, inst: Instance, shown: Option<Shown>, window: &mut Window, cx: &mut App) {
     // Over SFTP or FTP only mods and configs can be sent.
     if hopper::remotefs::mirror_of(&server.root).is_some() || inst.root == server.root {
-        return confirm_sync_mods(store, server, inst, None, counts, false, window, cx);
+        return confirm_sync_mods(store, server, inst, None, shown, false, window, cx);
     }
     {
         let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
@@ -4434,7 +4452,7 @@ fn confirm_update_with(store: &Entity<Store>, server: ServerInfo, inst: Instance
                 ),
                 Ok(on) => match server_flow::standing(inst.pack.as_ref(), on.as_ref()) {
                     Standing::Behind => crate::pack_update::open_behind(store, server, inst, window, cx),
-                    s => confirm_sync_mods(&store, server, inst, Some(s), counts, false, window, cx),
+                    s => confirm_sync_mods(&store, server, inst, Some(s), shown, false, window, cx),
                 },
             })
             .ok();
@@ -4448,7 +4466,7 @@ fn confirm_sync_mods(
     server: ServerInfo,
     inst: Instance,
     standing: Option<Standing>,
-    counts: Option<String>,
+    shown: Option<Shown>,
     then_start: bool,
     window: &mut Window,
     cx: &mut App,
@@ -4467,6 +4485,8 @@ fn confirm_sync_mods(
     };
     let store = store.clone();
     let name = server.name.clone();
+    // Not compared yet: the question is about every mod only the server has.
+    let (counts, removes) = shown.map(|s| (s.counts, s.removes)).unzip();
     let body = format!(
         "This will {what} in {}: {}. Replaced and removed files go to {}.",
         server.place(&store.read(cx).settings().hopper_panels),
@@ -4489,14 +4509,14 @@ fn confirm_sync_mods(
     };
     let body = format!("{body}{more}");
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let (store, server, inst) = (store.clone(), server.clone(), inst.clone());
+        let (store, server, inst, removes) = (store.clone(), server.clone(), inst.clone(), removes.clone());
         alert
             .title(if then_start { format!("Sync {name} to this pack, then start it?") } else { format!("Sync {name} to this pack?") })
             .description(body.clone())
             .confirm()
             .ok_text(if then_start { "Sync, then start" } else { "Sync to server" })
             .on_ok(move |_, _, cx| {
-                start_update(&store, server.clone(), inst.clone(), then_start, cx);
+                start_update(&store, server.clone(), inst.clone(), removes.clone(), then_start, cx);
                 true
             })
     });
@@ -4504,8 +4524,10 @@ fn confirm_sync_mods(
 
 /// Brings one server in step with the pack, as a job the pack's banner
 /// follows (progress, then the result).
+/// `removes`: which jars only the server has may go (see
+/// [`hopper::server_update::update_server`]).
 /// `then_start`: start the server once every mod has gone across.
-pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Instance, then_start: bool, cx: &mut App) {
+pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Instance, removes: Option<HashSet<String>>, then_start: bool, cx: &mut App) {
     let server_root = server.root.clone();
     // Start goes through the panel that runs it, Hopper's own included.
     let starter = then_start.then(|| crate::mcp_servers::panel_for(store.read(cx), &server)).flatten();
@@ -4520,7 +4542,7 @@ pub(crate) fn start_update(store: &Entity<Store>, server: ServerInfo, inst: Inst
     let rows = LiveRows::default();
     let shown = rows.clone();
     let id = s.spawn_job_id(format!("Updating {}", server.name), move |job| {
-        let r = hopper::server_update::update_server_watched(&server, &inst, &host, &anyway, &hidden, &java, panel.as_deref(), job, &|e| {
+        let r = hopper::server_update::update_server_watched(&server, &inst, &host, &anyway, &hidden, removes.as_ref(), &java, panel.as_deref(), job, &|e| {
             use hopper::server_update::SyncRow;
             let mut rows = lock(&shown);
             match e {
@@ -4654,7 +4676,7 @@ fn ask_sync_all(
             .ok_text(ok.clone())
             .on_ok(move |_, _, cx| {
                 for sv in &todo {
-                    start_update(&store, sv.clone(), inst.clone(), false, cx);
+                    start_update(&store, sv.clone(), inst.clone(), None, false, cx);
                 }
                 true
             })

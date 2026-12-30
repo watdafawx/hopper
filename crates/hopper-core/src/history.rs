@@ -292,6 +292,9 @@ fn copy_over(src: &Path, dst: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Why a removed file can't go back where it was.
+const TAKEN: &str = "there's a file with that name again. Move or rename it, then undo";
+
 fn undo_one(c: &mut Change) -> anyhow::Result<()> {
     match c.action {
         Action::Copied => {
@@ -329,6 +332,10 @@ fn undo_one(c: &mut Change) -> anyhow::Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("original location unknown"))?;
             if !crate::backups::exists(b) {
                 anyhow::bail!("{}: its copy was cleaned up from History", c.label);
+            }
+            // Someone's newer file: Redo couldn't give it back.
+            if from.exists() {
+                anyhow::bail!(TAKEN);
             }
             crate::backups::materialize(b)?;
             copy_over(b, from)?;
@@ -448,6 +455,9 @@ pub fn turn_on_server(client: &crate::hopperd::Client, id: &str, rel: &str, c: &
     let there = client.file_there(id, rel)?;
     if !there && back.is_none() {
         anyhow::bail!("it isn't on the server any more");
+    }
+    if there && undo && c.action == Action::Removed {
+        anyhow::bail!(TAKEN);
     }
     let moved = if there { client.trash(id, &[rel.to_string()])?.into_iter().next() } else { None };
     if let Some(back) = &back
@@ -684,6 +694,17 @@ mod tests {
         assert_eq!(fs::read_to_string(&f).unwrap(), "old");
         redo_one(&mut c).unwrap();
         assert!(!f.exists());
+        // Someone put another file there since: it stays, and nothing is
+        // marked undone. Once it's out of the way, Undo works.
+        fs::write(&f, "mine").unwrap();
+        let e = undo_one(&mut c).unwrap_err().to_string();
+        assert!(e.contains("a file with that name"), "{e}");
+        assert!(!c.undone);
+        assert_eq!(fs::read_to_string(&f).unwrap(), "mine");
+        fs::remove_file(&f).unwrap();
+        undo_one(&mut c).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "old");
+        redo_one(&mut c).unwrap();
         // Its copy pruned from backups: undo says so and changes nothing.
         fs::remove_dir_all(root.join("server").join(crate::sync::BACKUP_DIR)).unwrap();
         let e = undo_one(&mut c).unwrap_err().to_string();

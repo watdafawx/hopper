@@ -366,7 +366,7 @@ impl Store {
                     // Mods tab with a Retry.
                     pages.clear();
                 }
-                match hopper::server_update::update_server(&server, &full, &host, &anyway, &hidden, &java, panel.as_deref(), job) {
+                match hopper::server_update::update_server(&server, &full, &host, &anyway, &hidden, None, &java, panel.as_deref(), job) {
                     Ok(r) => job.note(format!("{}: {}", server.name, r.summary())),
                     Err(e) => job.note(format!("{} not updated: {e:#}", server.name)),
                 }

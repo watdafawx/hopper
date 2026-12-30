@@ -88,6 +88,31 @@ async fn a_sync_to_a_hopper_server_can_be_undone_and_redone() {
             assert_eq!(now(), synced);
         }
 
+        // Someone put a removed file back there: Undo leaves theirs alone.
+        let gone = server_dir.join("mods/gone-1.jar");
+        fs::write(&gone, "someone's").unwrap();
+        let e = turn(&mut changes[3], true).unwrap_err().to_string();
+        assert!(e.contains("a file with that name"), "{e}");
+        assert!(!changes[3].undone);
+        assert_eq!(fs::read_to_string(&gone).unwrap(), "someone's");
+        fs::remove_file(&gone).unwrap();
+
+        // Someone trashing the same path during a sync: a removal still
+        // brings back its own file, as the server names it.
+        fs::write(server_dir.join("mods/twice.jar"), "synced away").unwrap();
+        let path = root.join("mods/twice.jar");
+        let other = std::cell::Cell::new(false);
+        let r = execute_with(&client, vec![SyncOp::Delete { path }], &remote, &root, &std::env::temp_dir(), &Default::default(), &|s| {
+            if s.op.is_some() && s.ended.is_none() && !other.replace(true) {
+                client.trash(&server_id, &["mods/twice.jar".to_string()]).unwrap();
+                fs::write(server_dir.join("mods/twice.jar"), "the later one").unwrap();
+            }
+        });
+        assert!(other.get());
+        let mut c = history::entries(&root, "server", &root, &r).remove(0);
+        turn(&mut c, true).unwrap();
+        assert_eq!(fs::read_to_string(server_dir.join("mods/twice.jar")).unwrap(), "the later one");
+
         // Copying from the server keeps the file it replaced on this PC, so
         // that can be undone too.
         let pull = vec![SyncOp::Copy { src: root.join("config/a.toml"), dst: pack.join("config/a.toml") }];

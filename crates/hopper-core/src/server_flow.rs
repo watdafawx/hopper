@@ -356,6 +356,9 @@ pub struct Ctx<'a> {
     pub host: &'a str,
     pub anyway: &'a HashSet<u64>,
     pub hidden: &'a HashSet<String>,
+    /// The server's own jars the mod sync may remove, as the player saw them
+    /// ([`crate::server_update::removals`]).
+    pub removes: &'a HashSet<String>,
     pub java: &'a Path,
     pub panel: Option<&'a dyn crate::panel::ServerPanel>,
 }
@@ -365,6 +368,8 @@ pub struct Ctx<'a> {
 pub struct Outcome {
     /// The pack version the server is on now.
     pub to: String,
+    /// The server's own jars the mod sync could remove, to try it again.
+    pub removes: HashSet<String>,
     /// The player's files that went to the server.
     pub files: Vec<String>,
     /// The ones that didn't go, and why.
@@ -426,7 +431,7 @@ pub fn run(
 ) -> anyhow::Result<(spu::Report, Outcome)> {
     let report = spu::apply(server, plan, picks, ctx.host, ctx.java, ctx.panel, job)?;
     let to = crate::packsections::version_tag(&plan.pack.file_name, &plan.pack.display_name);
-    let mut out = Outcome { to, files: report.carried.clone(), kept_server: report.kept_server.clone(), ..Default::default() };
+    let mut out = Outcome { to, files: report.carried.clone(), kept_server: report.kept_server.clone(), removes: ctx.removes.clone(), ..Default::default() };
     let missed: Vec<CarryFile> = picks.carry.iter().filter(|c| expect.contains(&c.rel) && !report.carried.contains(&c.rel)).cloned().collect();
     if !missed.is_empty() {
         job.detail("Sending your settings");
@@ -444,7 +449,7 @@ pub fn run(
 /// The mod sync of [`run`], also on its own to try it again.
 pub fn sync_mods(server: &ServerInfo, inst: &Instance, ctx: &Ctx, job: &Job) -> Result<crate::server_update::Report, String> {
     job.progress(0, 0);
-    crate::server_update::update_server(server, inst, ctx.host, ctx.anyway, ctx.hidden, ctx.java, ctx.panel, job).map_err(|e| format!("{e:#}"))
+    crate::server_update::update_server(server, inst, ctx.host, ctx.anyway, ctx.hidden, Some(ctx.removes), ctx.java, ctx.panel, job).map_err(|e| format!("{e:#}"))
 }
 
 /// Copies the player's `files` to the server where they differ, kept in

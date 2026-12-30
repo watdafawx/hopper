@@ -143,24 +143,29 @@ struct Needs {
     host: String,
     anyway: HashSet<u64>,
     hidden: HashSet<String>,
+    /// The server's own jars that may go (see [`sf::Ctx`]).
+    removes: HashSet<String>,
     java: PathBuf,
     panel: Option<Box<dyn hopper::panel::ServerPanel>>,
 }
 
 impl Needs {
-    fn of(s: &Store, server: &ServerInfo) -> Needs {
+    /// `mods`: the mod sync the player sees.
+    fn of(s: &Store, server: &ServerInfo, mods: &[DiffEntry]) -> Needs {
         let st = s.settings();
+        let hidden = st.never_for(&server.root);
         Needs {
             host: st.server_host.clone(),
             anyway: st.sync_anyway.clone(),
-            hidden: st.never_for(&server.root),
+            removes: hopper::server_update::removals(mods, &hidden),
+            hidden,
             java: hopper::launch::installer_java(std::path::Path::new(&st.launcher_dir)),
             panel: hopper::panel::for_server(st, server),
         }
     }
 
     fn ctx(&self) -> sf::Ctx<'_> {
-        sf::Ctx { host: &self.host, anyway: &self.anyway, hidden: &self.hidden, java: &self.java, panel: self.panel.as_deref() }
+        sf::Ctx { host: &self.host, anyway: &self.anyway, hidden: &self.hidden, removes: &self.removes, java: &self.java, panel: self.panel.as_deref() }
     }
 }
 
@@ -467,7 +472,7 @@ impl UpdatePreview {
             if clean { p.plan.replaced_edits(&picks.take) } else { Vec::new() };
         let again = Retry { picks: saved, clean, bring, job: 0, error: String::new() };
         let s = v.store.read(cx);
-        let needs = Needs::of(s, &server);
+        let needs = Needs::of(s, &server, &v.flow.mods);
         let (shown_root, to_v) = (shown.server.root.clone(), hopper::instance_ops::pack_version_label(&p.plan.file.file_name));
         let failed = ServerTarget { apply: None, ..shown.clone() };
         let name = shown.server.name.clone();
@@ -625,11 +630,15 @@ impl UpdatePreview {
         let Some(t) = self.server.clone() else { return };
         let Some(before) = self.flow.outcome.clone() else { return };
         let s = self.store.read(cx);
-        let needs = Needs::of(s, &t.server);
+        let needs = match &self.flow.left {
+            Some(Ok(l)) => Needs::of(s, &t.server, &l.mods),
+            // Trying again: what the first try was allowed to remove.
+            _ => Needs { removes: before.removes.clone(), ..Needs::of(s, &t.server, &[]) },
+        };
         let id = s.spawn_job_id(format!("Syncing your changes to {}", t.server.name), move |job| {
             job.announce();
             let name = t.server.name.clone();
-            let mut out = before;
+            let mut out = Outcome { removes: needs.removes.clone(), ..before };
             if !files.is_empty() {
                 job.detail("Sending your settings");
                 let (sent, failed) = sf::send_files(&t.server, &t.inst.root, &files);
@@ -1523,6 +1532,9 @@ impl UpdatePreview {
                 };
                 let note = (t.total() > 0).then(|| t.line());
                 rows = rows.child(self.fold("synced", IconName::Check, success, title, note, (t.total() > 0).then_some(&list as _), cx));
+                if let Some(kept) = r.kept_line() {
+                    rows = rows.child(self.fold("mods-kept", IconName::Server, info, kept, None, None, cx));
+                }
                 if !r.failed.is_empty() {
                     let title = format!("{} didn't sync", hopper::words::count(r.failed.len(), "mod"));
                     let failed: Vec<String> = r.failed.iter().map(hopper::plain_error::plain).collect();
@@ -1811,7 +1823,9 @@ impl UpdatePreview {
                 let v = view.read(cx);
                 let (true, Some(t)) = (v.can_sync_only(cx), &v.server) else { return false };
                 let (store, server, inst) = (v.store.clone(), t.server.clone(), t.inst.clone());
-                crate::rigsync::start_update(&store, server, inst, false, cx);
+                let hidden = store.read(cx).settings().never_for(&server.root);
+                let removes = hopper::server_update::removals(&v.only_mods(cx).unwrap_or_default(), &hidden);
+                crate::rigsync::start_update(&store, server, inst, Some(removes), false, cx);
                 true
             }
             Screen::Done => false,

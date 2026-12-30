@@ -2101,7 +2101,7 @@ pub fn execute_with(
         let weight = weights[index];
         let step = |part: u64, ended| crate::sync::Step { index, count, op: Some(&op), done: through + part, total, from: None, part, finished: finished + usize::from(ended != None), ended };
         watch(step(0, None));
-        // Where the local copy a pull replaced went.
+        // Where the copy this replaced or removed went, when that's known.
         let mut backup = None;
         let r: anyhow::Result<()> = match &op {
             _ if crate::sync::keeps_old(&op, &out) => Err(anyhow::anyhow!(crate::sync::KEPT_OLD)),
@@ -2131,7 +2131,7 @@ pub fn execute_with(
                 None => Err(anyhow::anyhow!("{} isn't on this server", src.display())),
             },
             SyncOp::Delete { path } | SyncOp::Retire { path, .. } if is_remote_root(path) => match remote_rel(root, path) {
-                Some(rel) => client.trash(&remote.id, &[rel]).map(|_| ()),
+                Some(rel) => client.trash(&remote.id, &[rel]).map(|ids| backup = ids.first().map(|t| trash_path(root, Some(t)))),
                 None => Err(anyhow::anyhow!("{} isn't on this server", path.display())),
             },
             // Through the panel's own switch, so its mod list stays right.
@@ -2180,23 +2180,37 @@ fn replaces(root: &Path, op: &SyncOp) -> Option<String> {
 }
 
 /// Notes in each result where the server's trash kept the file it replaced
-/// or removed; `None` stays for a file that's new there. `before`: the
-/// trash's ids from before the run; without them nothing is claimed.
+/// or removed, where the server didn't say it itself; `None` stays for a
+/// file that's new there. `before`: the trash's ids from before the run;
+/// without them nothing is claimed.
 fn note_trashed(client: &Client, id: &str, root: &Path, before: Option<HashSet<String>>, out: &mut [SyncResult]) {
-    if !out.iter().any(|r| r.ok && replaces(root, &r.op).is_some()) {
+    if !out.iter().any(|r| r.ok && r.backup.is_none() && replaces(root, &r.op).is_some()) {
         return;
     }
-    let mut new = before.and_then(|before| {
+    let new = before.and_then(|before| {
         let mut now = client.trash_items(id).map_err(|e| log::warn!("can't list the server's trash, so this sync can't be undone: {e:#}")).ok()?;
         now.retain(|t| !before.contains(&t.id));
-        // Oldest first: a path trashed twice goes to its operations in order.
-        now.sort_by_key(|t| (t.at, t.seq));
         Some(now)
     });
-    for r in out.iter_mut().filter(|r| r.ok) {
+    match_trashed(root, new.as_deref(), out);
+}
+
+/// [`note_trashed`] from the items that are `new` in the trash (`None`: it
+/// couldn't be listed). Someone else can trash files during a sync too, so
+/// with more than one item that could be the one, Hopper doesn't guess.
+fn match_trashed(root: &Path, new: Option<&[crate::hosting::files::TrashItem]>, out: &mut [SyncResult]) {
+    let named: HashSet<String> = out.iter().filter_map(|r| trash_id(r.backup.as_deref()?).map(str::to_string)).collect();
+    for r in out.iter_mut().filter(|r| r.ok && r.backup.is_none()) {
         let Some(rel) = replaces(root, &r.op) else { continue };
-        r.backup = match &mut new {
-            Some(new) => new.iter().position(|t| t.path.eq_ignore_ascii_case(&rel)).map(|i| trash_path(root, Some(&new.remove(i).id))),
+        r.backup = match new {
+            Some(new) => {
+                let mut could = new.iter().filter(|t| t.path == rel && !named.contains(&t.id));
+                match (could.next(), could.next()) {
+                    (Some(t), None) => Some(trash_path(root, Some(&t.id))),
+                    (Some(_), Some(_)) => Some(trash_path(root, None)),
+                    (None, _) => None,
+                }
+            }
             None => Some(trash_path(root, None)),
         };
     }
@@ -2686,6 +2700,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn undo_never_takes_a_trash_item_that_may_be_someone_elses() {
+        let root = panel_root("p", "srv");
+        let item = |id: &str, path: &str| crate::hosting::files::TrashItem { id: id.into(), path: path.into(), kind: "deleted".into(), at: 5, seq: 0, size: 1, dir: false };
+        let copy = |rel: &str, backup: Option<PathBuf>| SyncResult { op: SyncOp::Copy { src: "x".into(), dst: root.join(rel) }, ok: true, error: None, backup };
+        let run = |new: Option<&[crate::hosting::files::TrashItem]>, mut out: Vec<SyncResult>| {
+            match_trashed(&root, new, &mut out);
+            out.into_iter().map(|r| r.backup).collect::<Vec<_>>()
+        };
+        let named = |id: &str| Some(trash_path(&root, Some(id)));
+        let unnamed = Some(trash_path(&root, None));
+        // The one item of exactly that path; a new file replaced nothing.
+        let items = [item("1-a", "config/A.toml"), item("2-b", "config/a.toml")];
+        assert_eq!(run(Some(&items), vec![copy("config/a.toml", None), copy("config/new.toml", None)]), [named("2-b"), None]);
+        assert_eq!(run(Some(&items[..1]), vec![copy("config/a.toml", None)]), [None], "another file's name in other letters");
+        // Two that could be it: it can't be undone, and says so.
+        let items = [item("1-a", "config/a.toml"), item("2-b", "config/a.toml")];
+        assert_eq!(run(Some(&items), vec![copy("config/a.toml", None)]), [unnamed.clone()]);
+        // What the server said itself stands, and isn't another file's.
+        let gone = SyncResult { op: SyncOp::Delete { path: root.join("config/a.toml") }, ok: true, error: None, backup: named("1-a") };
+        assert_eq!(run(Some(&items), vec![gone, copy("config/a.toml", None)]), [named("1-a"), named("2-b")]);
+        assert_eq!(run(None, vec![copy("config/a.toml", None)]), [unnamed]);
+    }
 
     /// The live test (2026-12-18): a big pack's compared plan was 3 MB, the
     /// panel turned it away (axum's 2 MB), and the desktop said "can't
