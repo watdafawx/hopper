@@ -1564,8 +1564,10 @@ pub fn summary(results: &[SyncResult]) -> Result<String, Vec<String>> {
         return Err(failed);
     }
     let kept = results.iter().filter(|r| r.backup.is_some()).count();
+    let remote = results.iter().any(|r| r.backup.as_deref().is_some_and(crate::hopperd::is_remote_root));
+    let place = if remote { "the server's trash" } else { ".hopper-backups" };
     Ok(format!(
-        "Done: {} files; {kept} replaced or removed jars kept in .hopper-backups.",
+        "Done: {} files; {kept} replaced or removed jars kept in {place}.",
         results.len()
     ))
 }

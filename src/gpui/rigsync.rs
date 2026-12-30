@@ -1186,7 +1186,7 @@ impl SyncPanel {
                                 .xsmall()
                                 .outline()
                                 .label(if again { "Redo" } else { "Undo" })
-                                .when(!undo && !again, |b| b.tooltip("No backup was kept"))
+                                .when(!undo && !again, |b| b.tooltip(r.blocked.unwrap_or("No copy of it was kept.")))
                                 .disabled(busy || (!undo && !again))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let ids = ids.clone();

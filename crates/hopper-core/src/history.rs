@@ -200,6 +200,8 @@ pub struct Recent {
     pub undo: Vec<u64>,
     /// What Redo brings back, when the whole sync was undone.
     pub redo: Vec<u64>,
+    /// Why Undo can't work here, when it can't.
+    pub blocked: Option<&'static str>,
 }
 
 /// The last `n` syncs for one server, newest first.
@@ -263,7 +265,8 @@ fn summarize(batch: &[Change]) -> Recent {
     let undo: Vec<u64> = batch.iter().filter(|c| !c.undone && c.blocked().is_none()).map(|c| c.id).collect();
     // Redo once everything that can be undone is.
     let redo = if undo.is_empty() { batch.iter().filter(|c| c.undone).map(|c| c.id).collect() } else { Vec::new() };
-    Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo }
+    let blocked = batch.iter().find_map(Change::blocked);
+    Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo, blocked }
 }
 
 /// Changes for one server, newest first.
