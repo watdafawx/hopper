@@ -294,12 +294,14 @@ pub fn set_excludes(root: &Path, mut ex: Excludes) -> anyhow::Result<Excludes> {
     Ok(ex)
 }
 
-/// Left out of every backup: other backups, Hopper's folders, logs, and
-/// Minecraft's exclusive `session.lock`.
+/// Left out of every backup: other backups, Hopper's folders, logs,
+/// Minecraft's exclusive `session.lock`, and the `tmp_` copies it writes world
+/// data to before swapping them in (gone again by the time they'd be read).
 fn skipped(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or("");
     matches!(first, DIR | ".hopper-trash" | crate::recently_deleted::DIR | ".hopper-uploads" | ".hopper-backups" | "logs" | "crash-reports" | "debug")
         || rel.ends_with("session.lock")
+        || rel.rsplit_once("/data/").is_some_and(|(_, f)| f.starts_with("tmp_") && f.ends_with(".dat"))
         || rel == super::process::CONSOLE_FILE
         || rel == crate::instances::SAVE_LOCK
 }
@@ -1995,6 +1997,13 @@ mod tests {
         fs::write(root.join("world_nether/x.dat"), "nether").unwrap();
         fs::write(root.join("config/a.toml"), "a = 1").unwrap();
         fs::write(root.join("logs/latest.log"), "log").unwrap();
+    }
+
+    #[test]
+    fn minecraft_temp_data_is_left_out() {
+        assert!(skipped("world/dimensions/a/b/data/tmp_raids.dat"));
+        assert!(!skipped("world/data/raids.dat"));
+        assert!(!skipped("config/tmp_keep.dat"));
     }
 
     #[test]
