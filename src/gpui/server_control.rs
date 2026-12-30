@@ -378,31 +378,33 @@ impl ServerControl {
         let need_list = !matches!(self.listed, Some(Ok(_)));
         let p = panel.clone();
         self._poll = Some(cx.spawn(async move |this, cx| {
-            while need_list {
-                let p = p.clone();
-                let Ok(asked) = this.update(cx, |this, _| this.reads.ask()) else { return };
-                let r = cx
-                    .background_spawn(async move { p.servers().map_err(|e| format!("{e:#}")) })
-                    .await;
-                let Ok(again) = this.update(cx, |this, cx| {
-                    let again = r.is_err().then(|| this.misses.missed(asked, this.reads.asked));
-                    if again.is_none() {
-                        this.misses = Misses::default();
-                    }
-                    // One lost answer says nothing yet: it's asked again first.
-                    if again.is_none() || this.misses.shown() {
-                        if let Some(root) = &this.root {
-                            server_state::note_unreachable(root, again.is_some(), cx);
+            if need_list {
+                loop {
+                    let p = p.clone();
+                    let Ok(asked) = this.update(cx, |this, _| this.reads.ask()) else { return };
+                    let r = cx
+                        .background_spawn(async move { p.servers().map_err(|e| format!("{e:#}")) })
+                        .await;
+                    let Ok(again) = this.update(cx, |this, cx| {
+                        let again = r.is_err().then(|| this.misses.missed(asked, this.reads.asked));
+                        if again.is_none() {
+                            this.misses = Misses::default();
                         }
-                        this.listed = Some(r);
-                        cx.notify();
-                    }
-                    again
-                }) else {
-                    return;
-                };
-                let Some(wait) = again else { break };
-                cx.background_executor().timer(wait).await;
+                        // One lost answer says nothing yet: it's asked again first.
+                        if again.is_none() || this.misses.shown() {
+                            if let Some(root) = &this.root {
+                                server_state::note_unreachable(root, again.is_some(), cx);
+                            }
+                            this.listed = Some(r);
+                            cx.notify();
+                        }
+                        again
+                    }) else {
+                        return;
+                    };
+                    let Some(wait) = again else { break };
+                    cx.background_executor().timer(wait).await;
+                }
             }
             let found = this
                 .update(cx, |this, cx| {
