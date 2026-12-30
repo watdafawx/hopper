@@ -148,6 +148,20 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-133-2"><div class="relhead"><h2>Hopper 0.133.2 &middot; Hopper Server 0.107.2</h2><span class="when">30 Dec 2026</span></div>
+<article class="cl">
+      <h3>Adding a mod no longer fails after the download</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A mod could download and then be refused because of what its file says it runs on.</dd><dt>After</dt><dd>It is added and marked &ldquo;May not work&rdquo; in the Mods tab, with the reason on hover. Fewer mods are doubted in the first place.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests; the mark checked on screen in both apps. Not tried through a real download.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Crash help names both mods in a creative tab clash</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Only one of the two mods was named.</dd><dt>After</dt><dd>It says which mod puts its items next to an item the other no longer lists, and what to turn off or change back.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Checked against a real crash report and automated tests. The card was not viewed on screen.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Smaller fixes</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Some updates from a mod&rsquo;s own source were hidden, and sharing with a group could say a library was not a mod.</dd><dt>After</dt><dd>Both work.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-133-1"><div class="relhead"><h2>Hopper 0.133.1 &middot; Hopper Server 0.107.1</h2><span class="when">30 Dec 2026</span></div>
 <article class="cl">
       <h3>Mods for several loaders install again</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Some mods made for several loaders were refused on NeoForge or Forge as &ldquo;a Fabric mod&rdquo;.</dd><dt>After</dt><dd>They install, and the check before Play no longer flags them.</dd></dl>
