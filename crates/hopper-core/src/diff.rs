@@ -169,6 +169,12 @@ pub fn known_client_only_file(file_name: &str) -> bool {
     known_client_only(&ModInfo { file_name: file_name.to_string(), ..Default::default() })
 }
 
+/// Two jars that can't be the same file, whatever they're called: their sizes
+/// are known and differ. Every Hopper Server sends the size.
+pub(crate) fn other_size(a: &ModInfo, b: &ModInfo) -> bool {
+    a.file_size > 0 && b.file_size > 0 && a.file_size != b.file_size
+}
+
 /// Matches each client jar to a server jar by file name, then by name without
 /// the version, then by mod id. The client is the source of truth.
 pub fn compute_diff(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
@@ -237,16 +243,14 @@ pub fn compute_diff(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
                 (cv, sv) = (fc, fs);
             }
         }
-        // The same file name is the same file: the two sides may just read its
-        // version differently (the pack's from the mod inside a wrapper jar, a
-        // server's older Hopper from the name: "5.13.0" and "5.13.0-all").
+        // Under the same file name the versions don't count: the two sides may
+        // just read them differently (the pack's from the mod inside a wrapper
+        // jar, a server's older Hopper from the name: "5.13.0" and
+        // "5.13.0-all"). The file itself does: some mods upload release after
+        // release with one name and one version.
         let same_name = cm.file_name.eq_ignore_ascii_case(&sm.file_name);
         let by_version = !same_name && !cv.is_empty() && !sv.is_empty() && cv != sv;
-        let by_size = !by_version
-            && !same_name
-            && cm.file_size > 0
-            && sm.file_size > 0
-            && cm.file_size != sm.file_size;
+        let by_size = !by_version && other_size(cm, sm);
 
         let (status, action) = if by_version || by_size {
             let status = if by_version && compare_versions(&cv, &sv).is_lt() {
@@ -359,6 +363,19 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].status, DiffStatus::Same, "{d:?}");
         assert_eq!(d[0].action, DiffAction::Skip);
+    }
+
+    /// FastValus puts out release after release as
+    /// "fastvalus-neoforge-1.21.1-22.0.1.jar", version 22.0.1.
+    #[test]
+    fn a_new_upload_under_the_same_name_and_version_is_an_update() {
+        let jar = |size: u64| ModInfo { file_size: size, ..jar("fastvalus-neoforge-1.21.1-22.0.1.jar", "fastvalus", "22.0.1") };
+        let d = compute_diff(&[jar(1_464_414)], &[jar(1_326_961)]);
+        assert_eq!(d[0].status, DiffStatus::ClientNewer, "{d:?}");
+        assert_eq!(d[0].action, DiffAction::CopyToServer);
+        assert_eq!(compute_diff(&[jar(1_464_414)], &[jar(1_464_414)])[0].status, DiffStatus::Same);
+        // A size nobody knows says nothing.
+        assert_eq!(compute_diff(&[jar(1_464_414)], &[jar(0)])[0].status, DiffStatus::Same);
     }
 
     #[test]
