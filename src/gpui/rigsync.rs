@@ -3434,6 +3434,7 @@ impl SyncPanel {
                 Some("The server has a newer version than the pack".into())
             }
             Group::Update if rigsync::turns_on(d) => Some("On in this pack; the server's copy is turned off".into()),
+            Group::Update if rigsync::same_version(d) => Some("Same version number, but not the same file".into()),
             _ => None,
         };
         // Each side's version, under "Server → Pack" ("–": not there).

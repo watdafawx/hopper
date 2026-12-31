@@ -286,11 +286,15 @@ pub fn diff_mods(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
         else {
             continue;
         };
-        if o.file_name.eq_ignore_ascii_case(&c.file_name) {
+        let same_name = o.file_name.eq_ignore_ascii_case(&c.file_name);
+        let wanted = !c.off && d.skip_reason.is_none() && c.wont_sync.is_none();
+        // Another upload under the name, and the server should have the mod
+        // on: it replaces the off copy, as a new name would.
+        if same_name && !(wanted && crate::diff::other_size(c, o)) {
             // The very file is already there, off. Off in the pack too, or
             // kept off the server anyway (client-only): nothing to do. On in
             // the pack: turn it on there.
-            if !c.off && d.skip_reason.is_none() && c.wont_sync.is_none() {
+            if wanted {
                 d.server = Some(o.clone());
                 d.action = DiffAction::EnableOnServer;
             }
@@ -301,7 +305,7 @@ pub fn diff_mods(client: &[ModInfo], server: &[ModInfo]) -> Vec<DiffEntry> {
         } else {
             (crate::scan::version_from_file_name(&c.file_name), crate::scan::version_from_file_name(&o.file_name))
         };
-        d.status = if !cv.is_empty() && !sv.is_empty() && crate::scan::compare_versions(&cv, &sv).is_lt() {
+        d.status = if !same_name && !cv.is_empty() && !sv.is_empty() && crate::scan::compare_versions(&cv, &sv).is_lt() {
             DiffStatus::ServerNewer
         } else {
             DiffStatus::ClientNewer
@@ -531,6 +535,12 @@ pub fn status_label(s: DiffStatus) -> &'static str {
     }
 }
 
+/// Both sides have the mod under one version number (an update row then means
+/// the files differ): the numbers alone would read as no change.
+pub fn same_version(d: &DiffEntry) -> bool {
+    matches!((&d.client, &d.server), (Some(c), Some(s)) if !c.version.is_empty() && c.version == s.version)
+}
+
 /// What a row's state means and what its chip does.
 pub fn explain(d: &DiffEntry) -> String {
     let v = |m: &Option<ModInfo>| m.as_ref().map_or("?".to_string(), |m| m.version.clone());
@@ -547,6 +557,10 @@ pub fn explain(d: &DiffEntry) -> String {
         DiffStatus::OnlyServer if is_server_side(d) => "Only the server needs this, so syncing leaves it there.".into(),
         DiffStatus::OnlyServer => "On the server but not in the pack. Click to copy it down to the pack, or select it and Remove.".into(),
         DiffStatus::ServerStale => "An older copy left on the server; the client has this mod under a newer file. Click the chip to remove the leftover.".into(),
+        DiffStatus::ClientNewer | DiffStatus::ServerNewer if same_version(d) => format!(
+            "The pack and the server have different files with the same version ({}). Pushing puts the pack's file on the server.",
+            v(&d.client)
+        ),
         DiffStatus::ClientNewer | DiffStatus::ServerNewer => format!(
             "Client is v{}, server is v{}. Pushing copies the client's file over and removes the server's old one.",
             v(&d.client),
@@ -2266,6 +2280,37 @@ mod tests {
         let diff = diff_mods(&client, &[]);
         assert_eq!(diff[0].action, DiffAction::CopyToServer, "{diff:?}");
         assert!(diff[0].server.is_none());
+    }
+
+    /// FastValus again: a new upload keeps the file name and the version, so
+    /// only the file itself tells. Server on or off, the pack's goes there.
+    #[test]
+    fn a_new_upload_under_the_same_name_reaches_the_server() {
+        use crate::model::ModInfo;
+        let m = |size: u64, off: bool| ModInfo {
+            file_name: "fastvalus-neoforge-1.21.1-22.0.1.jar".into(),
+            mod_id: "fastvalus".into(),
+            mod_name: "FastValus".into(),
+            version: "22.0.1".into(),
+            side: "both".into(),
+            file_size: size,
+            off,
+            ..Default::default()
+        };
+        let srv = Path::new("srv").join("mods");
+        let plan = |d: &[DiffEntry]| crate::sync::plan(d, Path::new("pack/mods"), &srv);
+        let diff = diff_mods(&[m(20, false)], &[m(10, false)]);
+        assert_eq!(Group::of(&diff[0]), Group::Update, "{diff:?}");
+        assert!(explain(&diff[0]).contains("same version"), "{}", explain(&diff[0]));
+        assert!(matches!(&plan(&diff)[..], [SyncOp::Copy { .. }]));
+        // The server's old one turned off: the new file replaces it, on,
+        // rather than the old one being turned back on.
+        let diff = diff_mods(&[m(20, false)], &[m(10, true)]);
+        assert_eq!(Group::of(&diff[0]), Group::Update, "{diff:?}");
+        assert!(turns_on(&diff[0]));
+        assert!(matches!(&plan(&diff)[..], [SyncOp::Copy { .. }, SyncOp::Retire { path, .. }] if path.ends_with("fastvalus-neoforge-1.21.1-22.0.1.jar.disabled")));
+        // The very same file there, off: only turned on.
+        assert_eq!(diff_mods(&[m(20, false)], &[m(20, true)])[0].action, DiffAction::EnableOnServer);
     }
 
     /// The whole sync on throwaway folders: what the server's mods folder

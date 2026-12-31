@@ -560,7 +560,7 @@ pub fn into_chip<V: 'static>(
         lines.push(format!("On here, turned off on the server: {}", list(&c.off_there)));
     }
     if !c.versions.is_empty() {
-        let names: Vec<String> = c.versions.iter().map(|(n, a, b)| format!("{n} ({a} here, {b} there)")).collect();
+        let names: Vec<String> = c.versions.iter().map(|(n, a, b)| if a == b { format!("{n} ({a}, not the same file)") } else { format!("{n} ({a} here, {b} there)") }).collect();
         lines.push(format!("Other versions: {}", list(&names)));
     }
     if checking {
