@@ -146,6 +146,11 @@ fn own_cache() -> std::sync::MutexGuard<'static, crate::stampcache::StampCache<(
     OWN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Lets go of them when nothing asked for `idle`. Whether it did.
+pub fn unload_idle(idle: std::time::Duration) -> bool {
+    own_cache().unload_idle(idle)
+}
+
 /// Saves what [`own_ids`] read new since the last save.
 pub fn save_own_ids() {
     own_cache().save();

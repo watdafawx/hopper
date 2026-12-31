@@ -15,7 +15,7 @@
 use crate::configedit::{self, Format, Value};
 use crate::configindex::Side;
 use crate::configswitch::{Switch, SwitchKind, core, label_of, last, squash};
-use regex::Regex;
+use hopper_crash::pattern::{re, Regex};
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
@@ -25,10 +25,6 @@ use std::sync::LazyLock;
 pub const STRONG: u8 = 75;
 /// At most this many suggestions per crash.
 const MAX: usize = 3;
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 
 /// `modernfix-modernfix.mixins.json:perf.dynamic_resources.ModelBakeryMixin from mod modernfix`
 static MIXIN_REF: LazyLock<Regex> = LazyLock::new(|| re(r"([\w.-]+\.json):([\w.$]+)(?:\s+from mod ([\w.-]+))?"));

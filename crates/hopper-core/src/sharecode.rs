@@ -654,8 +654,7 @@ fn addon_sha1(inst: &Instance, a: &Addon) -> Option<String> {
     if !a.mr_sha1.is_empty() {
         return Some(a.mr_sha1.to_ascii_lowercase());
     }
-    let bytes = std::fs::read(inst.addon_path(a)).ok()?;
-    Some(modrinth::sha1(&bytes))
+    crate::backups::sha1_of(&inst.addon_path(a)).ok()
 }
 
 /// The CurseForge pack's manifest: the copy beside the instance when it's

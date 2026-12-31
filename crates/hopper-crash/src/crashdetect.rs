@@ -17,7 +17,7 @@
 //! - missing dependencies the loader names, to install;
 //! - `OutOfMemoryError` and a Java crash file: a note, no mod.
 
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -133,10 +133,6 @@ pub fn follow_up_note(c: &Crash) -> Option<String> {
         Some(f) => format!("{first} The cause above comes from the log of that start ({f})."),
         None => format!("{first} The cause above comes from the log of that start."),
     })
-}
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
 }
 
 /// `-- Mod loading issue for: somemod --` (NeoForge), `-- MOD somemod --`

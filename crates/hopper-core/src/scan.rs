@@ -8,6 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// Metadata files in the order mod-sync trusts them.
 const METADATA_PRIORITY: [&str; 4] = [
@@ -37,6 +38,17 @@ const BAD_MANIFEST_TITLES: [&str; 11] = [
 /// directory listing.
 static CACHE: Mutex<Option<HashMap<String, ModInfo>>> = Mutex::new(None);
 
+/// When [`CACHE`] was last used.
+static USED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Lets go of [`CACHE`] when no folder was scanned for `idle`; the next scan
+/// reads it from disk again. Whether it did.
+pub fn unload_idle(idle: Duration) -> bool {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let unused = USED.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() >= idle);
+    unused && cache.take().is_some()
+}
+
 /// Parallel jar reads hide the share's per-file latency on a cold scan.
 const SCAN_THREADS: usize = 16;
 
@@ -51,6 +63,7 @@ fn cache_key(m: &ModInfo) -> String {
 
 fn with_cache<T>(f: impl FnOnce(&mut HashMap<String, ModInfo>) -> T) -> T {
     let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    *USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     let cache = guard.get_or_insert_with(|| {
         cache_path()
             .and_then(|p| fs::read(p).ok())

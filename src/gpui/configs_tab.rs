@@ -251,6 +251,7 @@ impl ConfigsTab {
                     this.ver += 1;
                     this.run_search(cx);
                 }
+                InputEvent::Focus => this.warm_search(cx),
                 // Enter opens the first mod that matches, ready to search its settings.
                 InputEvent::PressEnter { .. } => this.open_first(window, cx),
                 _ => {}
@@ -395,6 +396,22 @@ impl ConfigsTab {
             }
         }
         cx.notify();
+    }
+
+    /// Reads the files behind the list when the search box is clicked, so the
+    /// first search doesn't wait for them. Not before: they take 80 MB in a
+    /// big pack, and most visits never search.
+    fn warm_search(&self, cx: &mut Context<Self>) {
+        let (Some(root), Some(idx)) = (self.root.clone(), self.index.clone()) else { return };
+        // On a Hopper Server its panel searches.
+        if matches!(&self.server, Some(ServerSide { source: Source::Panel(_), .. })) {
+            return;
+        }
+        cx.background_spawn(async move {
+            let rels: Vec<String> = idx.files.iter().map(|f| f.rel.clone()).collect();
+            hopper::configindex::warm(&root, &rels);
+        })
+        .detach();
     }
 
     /// Searches every file off the UI thread, a moment after typing stops.

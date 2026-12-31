@@ -2241,9 +2241,6 @@ impl InstIndex {
             changed.insert(rel.clone(), s.changed);
             settings.insert(rel, s.settings);
         }
-        // The counts come from a cache; read the files for search behind the list.
-        let warm_root = root.to_path_buf();
-        std::thread::spawn(move || hopper::configindex::warm(&warm_root, &rels));
         let mut by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for f in &files {
             if let Some(o) = &f.owner {
@@ -2272,8 +2269,6 @@ impl InstIndex {
         for (rel, s) in hopper::configindex::summaries(root, &rels) {
             changed.insert(rel, s.changed);
         }
-        let warm_root = root.to_path_buf();
-        std::thread::spawn(move || hopper::configindex::warm(&warm_root, &rels));
         let mut by_owner: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for f in &files {
             if let Some(o) = &f.owner {

@@ -28,6 +28,10 @@ pub const BUDGET: usize = 96 << 20;
 /// per search and are not looked at again once the page is left.
 pub const WEB_BUDGET: usize = 40 << 20;
 
+/// What each of the two may hold while Hopper is in the background: a
+/// screenful, with the header art.
+const AWAY_BUDGET: usize = 16 << 20;
+
 /// Icons used within this long are never dropped: they are on screen, or were
 /// a moment ago (a view GPUI reuses without drawing it again isn't asking).
 const GRACE: Duration = Duration::from_secs(10);
@@ -350,9 +354,13 @@ impl Thumbs {
         if matches!(cat, Cat::Browse | Cat::Gallery) { &mut self.web } else { &mut self.lru }
     }
 
-    fn trim(&mut self, now: Instant, mut window: Option<&mut Window>, cx: &mut App) {
-        let mut gone = self.lru.evict(BUDGET, now, GRACE);
-        gone.extend(self.web.evict(WEB_BUDGET, now, GRACE));
+    fn trim(&mut self, now: Instant, window: Option<&mut Window>, cx: &mut App) {
+        self.trim_to(BUDGET, WEB_BUDGET, now, window, cx);
+    }
+
+    fn trim_to(&mut self, budget: usize, web: usize, now: Instant, mut window: Option<&mut Window>, cx: &mut App) {
+        let mut gone = self.lru.evict(budget, now, GRACE);
+        gone.extend(self.web.evict(web, now, GRACE));
         if gone.is_empty() {
             return;
         }
@@ -419,6 +427,13 @@ fn source_with(cache: Option<Entity<Thumbs>>, cat: Cat, path: &Path, want: Want)
             }
         })
     }))
+}
+
+/// Lets go of all but the pictures drawn last, for while nobody looks: what
+/// is on screen stays, so coming back shows no blanks.
+pub fn shrink(cx: &mut App) {
+    let Some(cache) = cx.try_global::<Holder>().map(|g| g.0.clone()) else { return };
+    cache.update(cx, |c, cx| c.trim_to(AWAY_BUDGET, AWAY_BUDGET, Instant::now(), None, cx));
 }
 
 /// Lets go of every picture of `cat` (and its GPU copy): the viewer closed.

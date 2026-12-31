@@ -13,7 +13,7 @@
 //! crash's blamed mod, a channel list names every mod that differs, and
 //! libraries (see [`crate::crashtrace::is_pass_through`]) go last.
 
-use regex::Regex;
+use hopper_crash::pattern::{re, Regex};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
@@ -79,10 +79,6 @@ impl JoinProblem {
             (false, false) => format!("Couldn't join {}", self.target),
         }
     }
-}
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
 }
 
 // ---- what a reason says ----------------------------------------------------

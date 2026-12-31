@@ -241,6 +241,7 @@ impl AppView {
         .detach();
         let library = cx.new(|cx| LibraryView::new(store.clone(), window, cx));
         let browse = cx.new(|cx| BrowseView::new(store.clone(), window, cx));
+        crate::rest::start(window, cx);
         let servers = cx.new(|cx| ServersView::new(store.clone(), None, window, cx));
         let settings = cx.new(|cx| SettingsPage::new(store.clone(), window, cx));
         let tasks = cx.new(|cx| crate::tasks::TasksButton::new(store.clone(), cx));

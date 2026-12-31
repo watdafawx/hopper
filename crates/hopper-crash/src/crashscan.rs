@@ -4,7 +4,7 @@
 //! mod-sync's `crashscan.go`. The server crash card itself comes from
 //! `crashdetect`, which uses these as one of its signals.
 
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use std::sync::LazyLock;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -13,10 +13,6 @@ pub struct Hit {
     pub file_name: String,
     pub reason: String,
     pub class: String,
-}
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
 }
 
 static INVALID_DIST: LazyLock<Regex> = LazyLock::new(|| {

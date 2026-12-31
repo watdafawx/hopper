@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Files past this size aren't settings (or are too big to edit here).
 pub const MAX_BYTES: u64 = 1 << 20;
@@ -157,6 +158,24 @@ type Parsed = Arc<Result<(String, Vec<Section>), String>>;
 /// Read files: path -> (size and time, text and settings).
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Option<stampcache::Stamp>, Parsed)>>> = LazyLock::new(Default::default);
 
+/// When [`CACHE`] was last asked (see [`unload_idle`]).
+static USED: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Lets go of the read files, their search text and the counts when nothing
+/// asked for them for `idle`. A big pack's hold about 80 MB, and only a
+/// search needs them; the next one reads the files again. Whether it did.
+pub fn unload_idle(idle: Duration) -> bool {
+    let mut used = USED.lock().unwrap_or_else(|e| e.into_inner());
+    let unused = used.is_some_and(|t| t.elapsed() >= idle);
+    if unused {
+        *used = None;
+        *HAYS.lock().unwrap_or_else(|e| e.into_inner()) = HashMap::new();
+        *CACHE.lock().unwrap_or_else(|e| e.into_inner()) = HashMap::new();
+    }
+    drop(used);
+    SUMMARIES.lock().unwrap_or_else(|e| e.into_inner()).unload_idle(idle) || unused
+}
+
 /// The text and settings of `root`/`rel`, cached until the file changes.
 pub fn read(root: &Path, rel: &str) -> Parsed {
     let stamp = std::fs::metadata(root.join(rel)).ok().map(|m| stampcache::stamp(&m));
@@ -172,6 +191,7 @@ pub fn stamps(root: &Path, rels: &[String]) -> Vec<Option<stampcache::Stamp>> {
 
 /// [`read`] with the file's size and time already known (`None`: it's gone).
 fn read_at(root: &Path, rel: &str, stamp: Option<stampcache::Stamp>) -> Parsed {
+    *USED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
     let path = root.join(rel);
     let cache = || CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, p)) = cache().get(&path)

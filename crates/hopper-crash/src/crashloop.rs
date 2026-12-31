@@ -12,12 +12,8 @@
 //! loop off: it is the trigger, not the cause.
 
 use crate::crashdetect::{Certainty, Raw};
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use std::sync::LazyLock;
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 
 /// Java's default cap on the frames it keeps of one trace.
 const FRAME_CAP: usize = 1024;

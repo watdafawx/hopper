@@ -9,13 +9,9 @@
 //! the runner-up, not from one rule.
 
 use crate::crashdetect::{Certainty, Fact, Suspect};
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 
 /// What an older rule's certainty is worth.
 const CERTAIN: i32 = 100;

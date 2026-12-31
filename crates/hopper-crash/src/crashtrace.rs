@@ -16,12 +16,8 @@
 //! at MC-BOOTSTRAP/net.neoforged.bus/…EventBus.post(…)
 //! ```
 
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use std::sync::LazyLock;
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 
 /// Mods that run other mods' code for them: event and registry layers,
 /// config and language libraries, and mods that wrap the game's own methods

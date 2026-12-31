@@ -12,7 +12,7 @@
 use crate::crashcard::{Certainty, Changed, Crash, CrashKind, Suspect};
 use crate::crashdetect::{Env, before_crash, changes_from, good_run_before, jar_name_with, only_read, side_note};
 use crate::crashengine::HistoryChange;
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -218,7 +218,7 @@ fn family(kin: &dyn Kin, a: &str, b: &str) -> bool {
 /// a y that is installed (a missing one is a plain `needs`).
 pub fn refusals(why: &str) -> Vec<(String, String, String)> {
     static REFUSED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"Mod [\w.-]+ (?:requires|only supports) ([\w.-]+) (.+?)\.?\s+Currently, ([\w.-]+) is (\S+?)\.?(?:\s|$)").unwrap()
+        re(r"Mod [\w.-]+ (?:requires|only supports) ([\w.-]+) (.+?)\.?\s+Currently, ([\w.-]+) is (\S+?)\.?(?:\s|$)")
     });
     REFUSED
         .captures_iter(why)

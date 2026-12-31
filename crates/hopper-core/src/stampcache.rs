@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// A file's size and modified time (nanoseconds since 1970, 0 when the
 /// system doesn't say).
@@ -43,6 +44,9 @@ pub struct StampCache<V> {
     cap: usize,
     #[serde(skip)]
     path: Option<PathBuf>,
+    /// When it was last asked; `None` while it's let go of ([`Self::unload_idle`]).
+    #[serde(skip)]
+    used: Option<Instant>,
 }
 
 impl<V: Clone + Serialize + DeserializeOwned> StampCache<V> {
@@ -60,13 +64,39 @@ impl<V: Clone + Serialize + DeserializeOwned> StampCache<V> {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice::<StampCache<V>>(&b).ok())
             .filter(|c| c.format == format)
-            .unwrap_or_else(|| StampCache { format, files: HashMap::new(), dirty: false, seen: HashSet::new(), cap, path: None });
+            .unwrap_or_else(|| StampCache { format, files: HashMap::new(), dirty: false, seen: HashSet::new(), cap, path: None, used: None });
         c.cap = cap;
         c.path = path;
+        c.used = Some(Instant::now());
         c
     }
 
+    /// Notes a use, reading the file again if the cache was let go of.
+    fn wake(&mut self) {
+        if self.used.is_none() {
+            self.files = Self::load(self.path.clone(), self.format, self.cap).files;
+        }
+        self.used = Some(Instant::now());
+    }
+
+    /// Lets go of what's held when nothing asked for `idle`: the next use
+    /// reads the file again (tens of milliseconds). Kept when it can't be
+    /// written to disk first. Whether it let go.
+    pub fn unload_idle(&mut self, idle: Duration) -> bool {
+        if self.path.is_none() || self.used.is_none_or(|t| t.elapsed() < idle) {
+            return false;
+        }
+        self.save();
+        if self.dirty {
+            return false;
+        }
+        self.files = HashMap::new();
+        self.used = None;
+        true
+    }
+
     pub fn get(&mut self, key: &str, stamp: Stamp) -> Option<V> {
+        self.wake();
         let (len, at, v) = self.files.get(key)?;
         if (*len, *at) != stamp {
             return None;
@@ -80,11 +110,13 @@ impl<V: Clone + Serialize + DeserializeOwned> StampCache<V> {
 
     /// What's kept for `key`, whatever the file looks like now: for a quick
     /// look from a screen that draws every frame and can't ask the disk.
-    pub fn peek(&self, key: &str) -> Option<&V> {
+    pub fn peek(&mut self, key: &str) -> Option<&V> {
+        self.wake();
         self.files.get(key).map(|(_, _, v)| v)
     }
 
     pub fn put(&mut self, key: String, stamp: Stamp, v: V) {
+        self.wake();
         self.seen.insert(key.clone());
         self.files.insert(key, (stamp.0, stamp.1, v));
         self.dirty = true;
@@ -172,6 +204,29 @@ mod tests {
         let mut c: StampCache<String> = StampCache::load(Some(file.clone()), 1, 2);
         assert_eq!(c.len(), 2);
         assert_eq!(c.get("b", (3, 4)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_idle_cache_is_let_go_of_and_read_again() {
+        let dir = std::env::temp_dir().join(format!("hopper-stampcache-idle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c: StampCache<String> = StampCache::load(Some(dir.join("c.json")), 1, 9);
+        c.put("a".into(), (1, 2), "one".into());
+        c.unload_idle(Duration::from_secs(60));
+        assert_eq!(c.len(), 1, "used a moment ago");
+        c.unload_idle(Duration::ZERO);
+        assert_eq!(c.len(), 0);
+        // Saving while it's let go of doesn't empty the file, and a new
+        // answer joins the ones on disk.
+        c.save();
+        c.put("b".into(), (3, 4), "two".into());
+        assert_eq!(c.get("a", (1, 2)).as_deref(), Some("one"));
+        // With nowhere to write to, it stays.
+        let mut c: StampCache<String> = StampCache::load(None, 1, 9);
+        c.put("a".into(), (1, 2), "one".into());
+        c.unload_idle(Duration::ZERO);
+        assert_eq!(c.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

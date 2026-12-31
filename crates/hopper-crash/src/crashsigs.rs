@@ -10,12 +10,8 @@
 //! Java's messages.
 
 use crate::crashdetect::{Certainty, Raw};
-use regex::Regex;
+use crate::pattern::{re, Regex};
 use std::sync::LazyLock;
-
-fn re(p: &str) -> Regex {
-    Regex::new(p).expect("static regex")
-}
 
 fn raw(mod_id: &str, jar: &str, certainty: Certainty, why: String) -> Raw {
     Raw { mod_id: mod_id.into(), jar: jar.into(), certainty, why, class: String::new(), needs: Vec::new() }

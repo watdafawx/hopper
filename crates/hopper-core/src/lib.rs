@@ -4,7 +4,7 @@
 
 // Moved to hopper-crash; re-exported so their paths stay as they were.
 pub use hopper_crash::{
-    crashcard, crashengine, crashgroup, crashloop, crashpacks, crashsigs, crashtrace, crashverdict, logs, modfacts, modindex, runlog,
+    crashcard, crashengine, crashgroup, crashloop, crashpacks, crashsigs, crashtrace, crashverdict, logs, modfacts, modindex, pattern, runlog,
     stuckfile, time,
 };
 

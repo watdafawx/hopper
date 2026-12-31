@@ -19,6 +19,7 @@ pub mod logs;
 pub mod modfacts;
 pub mod modindex;
 pub mod modjar;
+pub mod pattern;
 pub mod runlog;
 pub mod stuckfile;
 pub mod time;

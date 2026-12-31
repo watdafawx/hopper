@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -358,6 +358,37 @@ pub fn inspect(zip: &mut zip::ZipArchive<impl Read + std::io::Seek>, depth: u8) 
 pub type JarCache = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, Arc<JarInfo>)>;
 static JARS: LazyLock<Mutex<JarCache>> = LazyLock::new(Default::default);
 
+/// Jars read at once, whoever asks, and never one jar twice. Each holds its
+/// file list and the jars nested in it whole while it's read: at start-up
+/// several checks went through the same pack side by side, each with its own
+/// copy, and the heap peaked 200 MB higher.
+const JAR_READS: usize = 4;
+
+/// The jars being read right now.
+static READING: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static READ_DONE: Condvar = Condvar::new();
+
+/// Holds one of the [`JAR_READS`] places, for this jar.
+struct JarRead<'a>(&'a Path);
+
+impl JarRead<'_> {
+    fn wait(path: &Path) -> JarRead<'_> {
+        let mut now = READING.lock().unwrap_or_else(|e| e.into_inner());
+        while now.len() >= JAR_READS || now.iter().any(|p| p == path) {
+            now = READ_DONE.wait(now).unwrap_or_else(|e| e.into_inner());
+        }
+        now.push(path.to_path_buf());
+        JarRead(path)
+    }
+}
+
+impl Drop for JarRead<'_> {
+    fn drop(&mut self) {
+        READING.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| p != self.0);
+        READ_DONE.notify_all();
+    }
+}
+
 pub fn jar(path: &Path) -> Option<Arc<JarInfo>> {
     let meta = std::fs::metadata(path).ok()?;
     jar_at(path, (meta.len(), meta.modified().ok()))
@@ -366,10 +397,14 @@ pub fn jar(path: &Path) -> Option<Arc<JarInfo>> {
 /// [`jar`] for a file whose size and time a listing of its folder already gave.
 pub fn jar_at(path: &Path, stamp: crate::modfacts::Stamp) -> Option<Arc<JarInfo>> {
     let cache = || JARS.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((len, at, info)) = cache().get(path)
-        && (*len, *at) == stamp
-    {
-        return Some(info.clone());
+    let known = || cache().get(path).filter(|(len, at, _)| (*len, *at) == stamp).map(|(_, _, info)| info.clone());
+    if let Some(info) = known() {
+        return Some(info);
+    }
+    // Another caller may have read this very jar while this one waited.
+    let _place = JarRead::wait(path);
+    if let Some(info) = known() {
+        return Some(info);
     }
     let mut z = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
     let info = Arc::new(inspect(&mut z, 0));
