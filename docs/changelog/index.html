@@ -148,6 +148,16 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-135-2"><div class="relhead"><h2>Hopper 0.135.2</h2><span class="when">31 Dec 2026</span></div>
+<article class="cl">
+      <h3>Much less memory while Hopper is in the background</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Minimised for a minute, Task Manager still showed about 280 MB on a test PC with five packs.</dd><dt>After</dt><dd>About 25 MB there. Peaks while checking packs and loading pictures are lower too. Some things are read again when you come back.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Measured minimised on a test PC. Not measured behind a running game.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Server sync sees a new upload under an old name</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A mod uploaded again with the same file name and version number counted as in sync.</dd><dt>After</dt><dd>It shows as an update when the file size differs.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Covered by automated tests and a comparison of the real files. The new wording has not been looked at on screen.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-135-1"><div class="relhead"><h2>Hopper 0.135.1</h2><span class="when">31 Dec 2026</span></div>
 <article class="cl">
       <h3>Server sync no longer offers to remove what it keeps</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Mods only the server needs were counted as mods to remove, and the remove button did nothing.</dd><dt>After</dt><dd>They sit under Server only and count as in sync. Each keeps its own Remove.</dd></dl>
