@@ -4488,6 +4488,7 @@ version = "0.135.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-lock",
  "backtrace",
  "base64 0.22.1",
  "directories",

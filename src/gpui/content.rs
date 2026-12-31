@@ -661,16 +661,7 @@ impl WorldsView {
             .then(|| self.pregen_section(w, cx));
         let name = w.name.clone();
         let success = cx.theme().success;
-        let icon = match &w.icon {
-            Some(p) => div()
-                .size_12()
-                .flex_none()
-                .rounded(cx.theme().radius)
-                .overflow_hidden()
-                .child(img(p.clone()).size_full().rounded(cx.theme().radius))
-                .into_any_element(),
-            None => widgets::thumb(None, rems(3.), cx),
-        };
+        let icon = widgets::thumb(w.icon.as_deref(), rems(3.), cx);
         let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
         card(cx)
             .id(id("w-card"))
@@ -1747,19 +1738,27 @@ impl ScreenshotsView {
             .filter(|p| !self.thumbs.contains_key(*p))
             .cloned()
             .collect();
-        for p in missing {
+        if !missing.is_empty() {
+            // Decode screenshot thumbnails sequentially in one background task
+            // so a folder of full-res PNGs doesn't spike committed heap with
+            // dozens of concurrent decoded RGBA buffers.
             cx.spawn(async move |this, cx| {
-                let src = p.clone();
-                let t = cx
-                    .background_spawn(async move { hopper::imgcache::thumbnail(&src, 480) })
-                    .await;
-                if let Ok(t) = t {
-                    this.update(cx, |this, cx| {
-                        this.thumbs.insert(p, t);
-                        cx.notify();
-                    })
-                    .ok();
+                for p in missing {
+                    let src = p.clone();
+                    let t = cx
+                        .background_spawn(async move { hopper::imgcache::thumbnail(&src, 480) })
+                        .await;
+                    if let Ok(t) = t {
+                        let ok = this.update(cx, |this, cx| {
+                            this.thumbs.insert(p, t);
+                            cx.notify();
+                        });
+                        if ok.is_err() {
+                            return;
+                        }
+                    }
                 }
+                hopper::heap::trim_soon();
             })
             .detach();
         }

@@ -301,9 +301,9 @@ pub fn decode(path: &Path, width: Option<u32>, limits: Limits) -> anyhow::Result
     // Logos are small and quick: they never wait behind a page's GIFs.
     let _place = (limits.keep_budget >= PAGE.keep_budget).then(BigDecode::wait);
     let max = width.unwrap_or(limits.max_width).clamp(1, limits.max_width);
-    let Some(all) = frames(path, max)? else { return Ok(None) };
+    let Some(mut all) = frames(path, max)? else { return Ok(None) };
     let (mut out, mut ends, mut bytes, mut at) = (Vec::new(), Vec::new(), 0usize, 0u64);
-    for f in all {
+    for f in &mut all {
         // A GIF cut off by the download cap ends where the cut is.
         let (img, ms) = match f {
             Ok(f) => f,
@@ -312,6 +312,9 @@ pub fn decode(path: &Path, width: Option<u32>, limits: Limits) -> anyhow::Result
         };
         bytes += img.as_bytes(0).map_or(0, <[u8]>::len);
         if bytes > limits.keep_budget {
+            // Release the trial frames and decoder canvas before the
+            // streaming decoder allocates another full-size canvas.
+            drop((out, img, all));
             return stream(path.to_path_buf(), max.min(limits.stream_width), limits.stream_cache);
         }
         at += ms;

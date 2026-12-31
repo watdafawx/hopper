@@ -268,6 +268,13 @@ impl Thumbs {
                     // can take milliseconds (a hard disk, a virus scan).
                     let decoded = cx
                         .background_spawn(async move {
+                            // A description can ask for dozens of full-size
+                            // screenshots at once: two decode at a time.
+                            static GALLERY: async_lock::Semaphore = async_lock::Semaphore::new(2);
+                            let _permit = match cat {
+                                Cat::Gallery => Some(GALLERY.acquire().await),
+                                _ => None,
+                            };
                             if hopper::imgcache::is_svg(&path) {
                                 // As GPUI would draw it, but kept here: its
                                 // own cache never lets a picture go.
@@ -369,6 +376,9 @@ impl Thumbs {
                 cx.drop_image(img, window.as_deref_mut());
             }
         }
+        // A view GPUI reuses without drawing it again still points at the
+        // dropped picture's place on the GPU, where the next one lands.
+        cx.refresh_windows();
         // Their pixels are free heap now: give it back to Windows.
         hopper::heap::trim_soon();
     }
@@ -457,6 +467,10 @@ pub fn release(cat: Cat, cx: &mut App) {
             })
             .collect()
     });
+    if !gone.is_empty() {
+        // See `trim_to`.
+        cx.refresh_windows();
+    }
     for img in gone {
         cx.drop_image(img, None);
     }
