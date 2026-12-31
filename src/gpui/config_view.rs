@@ -1889,8 +1889,12 @@ impl ConfigView {
         }
         let waiting = if on { self.store.read(cx).settings_waiting(&root).iter().filter(|w| w.m == m).count() } else { 0 };
         if waiting > 0 {
-            let what = if waiting == 1 { "1 setting from friends doesn't".to_string() } else { format!("{waiting} settings from friends don't") };
-            col = col.child(line(format!("{what} exist in your version of this mod. They go in once you have the same version."), cx));
+            let (what, then) = if waiting == 1 {
+                ("1 setting from friends doesn't".to_string(), "It goes")
+            } else {
+                (format!("{waiting} settings from friends don't"), "They go")
+            };
+            col = col.child(line(format!("{what} exist in your version of this mod. {then} in once you have the same version."), cx));
         }
         if (on || self.confirm_share) && !secrets.is_empty() {
             let names = secrets.iter().take(3).map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ");

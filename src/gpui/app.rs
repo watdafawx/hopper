@@ -207,6 +207,7 @@ pub struct AppView {
     /// The tasks button and its popover.
     tasks: Entity<crate::tasks::TasksButton>,
     appearance: Entity<crate::appearance::AppearanceButton>,
+    perf: Entity<crate::perf::Perf>,
     /// Saves the window's place once it settles.
     _save_bounds: Option<Task<()>>,
     /// The MCP request loop, while MCP is on (see `mcp::start`), and what
@@ -246,6 +247,10 @@ impl AppView {
         let settings = cx.new(|cx| SettingsPage::new(store.clone(), window, cx));
         let tasks = cx.new(|cx| crate::tasks::TasksButton::new(store.clone(), cx));
         let me = cx.entity().downgrade();
+        let perf = {
+            let store = store.clone();
+            cx.new(|cx| crate::perf::Perf::new(store, window, cx))
+        };
         let appearance = cx.new(|cx| crate::appearance::AppearanceButton::new(store.clone(), me, cx));
         let peek = library.read(cx).peek_view(cx);
         let friends = library.read(cx).friends().clone();
@@ -625,6 +630,7 @@ impl AppView {
             focus: cx.focus_handle(),
             tasks,
             appearance,
+            perf,
             _save_bounds: None,
             _mcp: None,
             mcp_applied: None,
@@ -1839,7 +1845,8 @@ impl AppView {
                                 .on_click(cx.listener(move |this, _, window, cx| this.nav(page, window, cx)))
                         })),
                 )
-                .child(div().flex_1())
+                // The free room, holding the performance readout when on.
+                .child(self.perf.clone())
                 .child(
                     h_flex()
                         .gap_2()
@@ -2029,6 +2036,13 @@ impl Render for AppView {
             Page::Servers if crate::hero_drift::moving(cx) => page.into_any_element(),
             _ => page.cached(StyleRefinement::default().size_full()).into_any_element(),
         };
+        if crate::perf::on() {
+            let screen = match self.page {
+                Page::Library => format!("Library · {}", self.library.read(cx).tab_label()),
+                p => p.label().to_string(),
+            };
+            self.perf.update(cx, |p, _| p.set_screen(screen));
+        }
         let title = self.title_bar(window, cx);
         let overlay = self.tasks.update(cx, |t, cx| t.overlay(window, cx));
         let appearance_pop = self.appearance.update(cx, |t, cx| t.overlay(window, cx));

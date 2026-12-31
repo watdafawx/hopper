@@ -368,6 +368,9 @@ pub struct Settings {
     pub seen_version: String,
     /// Hopper's icon in the notification area, with its notifications.
     pub tray_icon: bool,
+    /// Speed and memory use in the title bar, with a health log (Settings >
+    /// Advanced).
+    pub perf_readout: bool,
     /// The MCP server AI assistants connect to (Settings > Advanced).
     pub mcp_enabled: bool,
     /// Its port on 127.0.0.1; empty for 47801.
@@ -815,6 +818,7 @@ impl Default for Settings {
             update_repo: DEFAULT_UPDATE_REPO.into(),
             seen_version: String::new(),
             tray_icon: true,
+            perf_readout: false,
             mcp_enabled: false,
             mcp_port: String::new(),
             mcp_changes: false,

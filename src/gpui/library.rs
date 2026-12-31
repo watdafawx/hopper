@@ -440,6 +440,11 @@ enum Dock {
 }
 
 impl LibraryView {
+    /// The open instance tab's name.
+    pub fn tab_label(&self) -> &'static str {
+        self.tab.label()
+    }
+
     /// Whether the Friends panel is docked beside the page.
     pub fn friends_open(&self) -> bool {
         self.friends_open

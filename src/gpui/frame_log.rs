@@ -1,5 +1,6 @@
 //! A frame-time log for measuring how smooth the window is (scrolling in
-//! particular). Off unless `HOPPER_FRAME_LOG=<file>` is set: then each
+//! particular); the performance readout ([`crate::perf`]) times frames
+//! through it too. The log is off unless `HOPPER_FRAME_LOG=<file>` is set: then each
 //! frame the app view draws appends one line to that file: when it was
 //! drawn (ms since the first logged frame), then the milliseconds from the
 //! start of its render to the end of its paint (building, laying out and
@@ -38,13 +39,19 @@ pub struct Span(Option<(&'static str, Instant)>);
 
 /// Times the rest of the scope it is bound in (`let _t = span("x");`).
 pub fn span(name: &'static str) -> Span {
-    Span(file().map(|_| (name, Instant::now())))
+    Span((file().is_some() || crate::perf::on()).then(|| (name, Instant::now())))
 }
 
 impl Drop for Span {
     fn drop(&mut self) {
         let Some((name, t)) = self.0 else { return };
         let ms = t.elapsed().as_secs_f64() * 1000.;
+        if ms > SLOW_MS && crate::perf::on() {
+            crate::perf::slow(name, ms);
+        }
+        if file().is_none() {
+            return;
+        }
         if ms > SLOW_MS
             && let Some(Ok(mut f)) = file().map(|f| f.lock())
         {
@@ -88,7 +95,7 @@ fn file() -> Option<&'static std::sync::Mutex<std::fs::File>> {
 
 /// Called first thing in the app view's render.
 pub fn start() {
-    if file().is_some() {
+    if file().is_some() || crate::perf::on() {
         let now = Instant::now();
         GAP.with(|g| g.set(LAST_END.with(|e| e.get()).map_or(0., |e| (now - e).as_secs_f64() * 1000.)));
         START.with(|s| s.set(Some(now)));
@@ -117,12 +124,17 @@ pub fn first() -> Option<AnyElement> {
 
 /// The app view's last child: its paint ends the frame's measure.
 pub fn end() -> Option<AnyElement> {
-    file()?;
+    if file().is_none() && !crate::perf::on() {
+        return None;
+    }
     Some(
         canvas(
             |_, _, _| {},
             |_, _, _, _| {
                 let Some(t) = START.with(|s| s.take()) else { return };
+                if crate::perf::on() {
+                    crate::perf::frame(t.elapsed().as_secs_f64() * 1000.);
+                }
                 if let Some(Ok(mut f)) = file().map(|f| f.lock()) {
                     let since = BOOT.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.;
                     let ms = t.elapsed().as_secs_f64() * 1000.;

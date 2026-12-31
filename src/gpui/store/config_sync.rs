@@ -482,9 +482,13 @@ impl Store {
             for (m, (n, who)) in by_mod {
                 let name = self.mod_name_of(&root, m);
                 let who = if who.is_empty() { "a friend".to_string() } else { who.to_string() };
-                let what = if n == 1 { "1 setting".to_string() } else { format!("{n} settings") };
+                let (what, then) = if n == 1 {
+                    (format!("1 setting from {who} doesn't"), "It goes")
+                } else {
+                    (format!("{n} settings from {who} don't"), "They go")
+                };
                 cx.emit(StoreEvent::Notice(
-                    format!("{what} from {who} don't exist in your {name}. You have a different version. They go in once you have the same one."),
+                    format!("{what} exist in your {name}. You have a different version. {then} in once you have the same one."),
                     false,
                 ));
             }

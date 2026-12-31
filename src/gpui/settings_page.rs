@@ -307,6 +307,8 @@ const ENTRIES: &[Entry] = &[
     e(C::Updates, "setup", "Setup", "The steps Hopper shows on its first start: install, CurseForge key, instances, servers and theme.", "wizard first run onboarding welcome"),
     e(C::Advanced, "tray-icon", "Show an icon in the notification area", "Hopper's icon by the clock, with notifications for what finishes while it's in the background. From the next start.", "tray notifications background"),
     e(C::Advanced, "links", "Website links", "Open curseforge.com's Install buttons in Hopper. Turning this off gives them back to the CurseForge app.", "curseforge protocol handler url install button"),
+    e(C::Advanced, "perf", "Show performance in the title bar", "Speed, graphics, processor and memory use while you use Hopper.", "fps frame time stall lag slow cpu gpu ram memory metrics stats health"),
+    e(C::Advanced, "perf-log", "Health log", "The same numbers over time, to send when Hopper is slow. Stays on this PC and keeps the last 7 days.", "performance metrics lag slow log folder health"),
     e(C::Advanced, "mcp", "Let AI assistants connect", "Lets AI assistants such as Claude read your instances, mods and logs. Only programs on this PC can connect.", "mcp ai claude assistant agent model context protocol chatgpt"),
     e(C::Advanced, "mcp-port", "Port", "Where assistants connect, on this PC only.", "mcp port"),
     e(C::Advanced, "mcp-changes", "Let assistants change instances", "Install mods, switch them on or off and update them. Each change runs as a task you can see.", "mcp install update enable disable"),
@@ -3178,7 +3180,20 @@ impl SettingsPage {
                 ),
             );
         }
-        vec![Block::card(Some("AI assistants"), mcp_rows), Block::card(
+        let mut perf_rows = vec![Row::new("perf").control(self.switch("perf", s.perf_readout, |st, v| st.perf_readout = v, cx))];
+        if s.perf_readout {
+            perf_rows.push(
+                Row::new("perf-log").control(
+                    Button::new("perf-folder")
+                        .small()
+                        .outline()
+                        .icon(IconName::FolderOpen)
+                        .label("Open folder")
+                        .on_click(|_, _, _| crate::perf::open_log_folder()),
+                ),
+            );
+        }
+        vec![Block::card(Some("Performance"), perf_rows), Block::card(Some("AI assistants"), mcp_rows), Block::card(
             None,
             vec![
                 Row::new("tray-icon").control(self.switch("tray-icon", s.tray_icon, |st, v| st.tray_icon = v, cx)),

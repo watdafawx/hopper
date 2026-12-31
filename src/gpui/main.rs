@@ -70,6 +70,7 @@ mod mcp_data;
 mod mcp_servers;
 mod nav;
 mod rest;
+mod perf;
 mod notice_slot;
 mod world_notice;
 mod restart_list;
