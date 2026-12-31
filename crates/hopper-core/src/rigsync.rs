@@ -352,11 +352,18 @@ pub fn turns_on(d: &DiffEntry) -> bool {
         && d.server.as_ref().is_some_and(|s| s.off)
 }
 
-/// A mod only the server has, on purpose: a proxy-forwarding mod
-/// ([`crate::diff::known_server_only`]). The pack never has it, so it is
-/// neither "missing" nor in the way of joining, and syncing leaves it be.
+/// A mod only the server has, on purpose: tagged server-only, or a proxy mod.
+/// The pack never has it, so it is neither "missing" nor in the way of
+/// joining, and syncing leaves it be.
 pub fn is_server_side(d: &DiffEntry) -> bool {
-    d.status == DiffStatus::OnlyServer && !is_off_here(d) && d.server.as_ref().is_some_and(crate::diff::known_server_only)
+    d.status == DiffStatus::OnlyServer && !is_off_here(d) && d.server.as_ref().is_some_and(|m| m.side == "server" || crate::diff::known_server_only(m))
+}
+
+/// A proxy-forwarding mod on the server alone
+/// ([`crate::diff::known_server_only`]): taking it off locks everyone out, so
+/// its row offers nothing.
+pub fn is_proxy_mod(d: &DiffEntry) -> bool {
+    is_server_side(d) && d.server.as_ref().is_some_and(crate::diff::known_server_only)
 }
 
 /// The row's state in a few words: [`status_label`], or what differs in
@@ -536,7 +543,8 @@ pub fn explain(d: &DiffEntry) -> String {
             v(&d.server)
         ),
         DiffStatus::OnlyServer if is_off_here(d) => "Turned off in this pack but still on on the server. Turn it off there too, so both match.".into(),
-        DiffStatus::OnlyServer if is_server_side(d) => "Only the server needs this: it lets players join through a proxy.".into(),
+        DiffStatus::OnlyServer if is_proxy_mod(d) => "Only the server needs this: it lets players join through a proxy.".into(),
+        DiffStatus::OnlyServer if is_server_side(d) => "Only the server needs this, so syncing leaves it there.".into(),
         DiffStatus::OnlyServer => "On the server but not in the pack. Click to copy it down to the pack, or select it and Remove.".into(),
         DiffStatus::ServerStale => "An older copy left on the server; the client has this mod under a newer file. Click the chip to remove the leftover.".into(),
         DiffStatus::ClientNewer | DiffStatus::ServerNewer => format!(
@@ -1018,14 +1026,13 @@ pub fn join_check(diff: &[DiffEntry], blacklist: &HashSet<String>, pack_nf: Opti
 }
 
 /// A server-only mod that keeps the pack from joining (what the banner calls
-/// "only on the server"): not tagged server-only, not a proxy mod, not on
+/// "only on the server"): not one that belongs there ([`is_server_side`]), not on
 /// "Never sync".
 pub fn blocks_join(d: &DiffEntry, blacklist: &HashSet<String>) -> bool {
     d.status == DiffStatus::OnlyServer
         && !is_off_here(d)
         && !is_server_side(d)
         && !is_hidden(d, blacklist)
-        && d.server.as_ref().is_some_and(|m| m.side != "server")
 }
 
 /// Everything a [`join_check`] is worked out from, short of reading the
@@ -1275,7 +1282,7 @@ pub fn pull(rows: &[DiffEntry], inst: &Instance, server: &ServerInfo) -> Vec<Syn
             continue;
         }
         match d.status {
-            DiffStatus::OnlyServer if is_off_here(d) || is_server_side(d) => continue,
+            DiffStatus::OnlyServer if is_off_here(d) || is_proxy_mod(d) => continue,
             DiffStatus::OnlyServer => {}
             DiffStatus::ServerNewer | DiffStatus::ClientNewer => {
                 if let Some(c) = &d.client
@@ -1303,7 +1310,7 @@ fn server_file(server: &ServerInfo, m: &ModInfo) -> std::path::PathBuf {
 /// Deletes server-only and leftover files from the server (a proxy mod stays).
 pub fn remove(rows: &[DiffEntry], server: &ServerInfo) -> Vec<SyncOp> {
     rows.iter()
-        .filter(|d| matches!(d.status, DiffStatus::OnlyServer | DiffStatus::ServerStale) && !is_server_side(d))
+        .filter(|d| matches!(d.status, DiffStatus::OnlyServer | DiffStatus::ServerStale) && !is_proxy_mod(d))
         .filter_map(|d| Some((d, d.server.as_ref()?)))
         .map(|(d, m)| {
             let path = server_file(server, m);
@@ -1841,6 +1848,22 @@ mod tests {
         let way = diff.iter().find(|d| d.mod_name == "waystones").unwrap();
         assert_eq!(Group::of(way), Group::ServerOnly);
         assert_eq!(row_label(way), "Not in pack");
+    }
+
+    /// The list offered to remove mods tagged server-only that a sync then
+    /// skipped, so the button did nothing.
+    #[test]
+    fn a_mod_tagged_server_only_is_not_a_difference() {
+        let m = crate::model::ModInfo { mod_id: "lithosphere".into(), mod_name: "Lithosphere".into(), file_name: "lithosphere-1.6.jar".into(), side: "server".into(), ..Default::default() };
+        let diff = diff_mods(&[], &[m]);
+        let row = &diff[0];
+        assert_eq!(Group::of(row), Group::ServerSide);
+        assert!(!Group::of(row).pickable());
+        assert_eq!(row_change(row), None);
+        assert!(crate::server_update::removals(&diff, &HashSet::new()).is_empty());
+        // Its own Remove still takes it off.
+        assert!(!is_proxy_mod(row));
+        assert_eq!(remove(&diff, &srv("S", "srv")).len(), 1);
     }
 
     #[test]

@@ -3426,7 +3426,8 @@ impl SyncPanel {
             Group::ServerOnly if d.status == DiffStatus::ServerStale => {
                 Some("An older copy left behind; the pack has this mod under a newer file".into())
             }
-            Group::ServerSide => Some("Only the server needs this: it lets players join through a proxy".into()),
+            Group::ServerSide if rigsync::is_proxy_mod(d) => Some("Only the server needs this: it lets players join through a proxy".into()),
+            Group::ServerSide => Some("Syncing leaves it on the server".into()),
             Group::TurnOff => Some("Turned off in this pack; the server still loads it".into()),
             Group::TurnOn => Some("On in this pack; turned off on the server".into()),
             Group::Update if d.status == DiffStatus::ServerNewer => {
@@ -3486,7 +3487,7 @@ impl SyncPanel {
                 ),
                 ("Pulling", "Pulled"),
             )),
-            Group::ServerOnly if d.status == DiffStatus::OnlyServer => {
+            Group::ServerOnly | Group::ServerSide if d.status == DiffStatus::OnlyServer && !rigsync::is_proxy_mod(d) => {
                 Some(("Copy to pack".to_string(), ("Copying", "Copied")))
             }
             _ => None,
@@ -3626,7 +3627,11 @@ impl SyncPanel {
                     )
                 })
                 .into_any_element(),
-            Group::ServerSide => widgets::caption("Server only", cx).text_xs().into_any_element(),
+            Group::ServerSide if rigsync::is_proxy_mod(d) => widgets::caption("Server only", cx).text_xs().into_any_element(),
+            // Not swept with others: taking one off is a choice about that mod.
+            Group::ServerSide => act("Remove", "Remove", IconName::Trash, ("Removing", "Removed"), RowAct::Remove, true)
+                .when(!compact, |b| b.tooltip(remove_tip))
+                .into_any_element(),
             Group::InSync => widgets::caption(
                 if d.client.as_ref().zip(d.server.as_ref()).is_some_and(|(c, s)| {
                     c.file_name.eq_ignore_ascii_case(&s.file_name)
