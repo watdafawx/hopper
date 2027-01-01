@@ -108,6 +108,25 @@ fn hm(when: i64) -> String {
     c.get(..5).unwrap_or(&c).to_string()
 }
 
+/// A row's place in History, to find it again once the list was read anew.
+fn row_mark(set: &Set, f: &Saved) -> String {
+    format!("{}|{}|{:?}", set.dir.display(), f.path.display(), f.record)
+}
+
+/// A row's Undo or Redo. Both are as wide as the wider one, so pressing it
+/// moves nothing beside it.
+fn turn_button(id: impl Into<ElementId>, label: impl Into<SharedString>, all: bool) -> Button {
+    Button::new(id).xsmall().outline().min_w(rems(if all { 4.25 } else { 3.25 })).label(label.into())
+}
+
+/// What an Undo all or Redo all goes over besides the files: the whole
+/// update or Minecraft change, with what its record goes back to.
+struct Whole {
+    /// The pack's name, for the one that says what became of it.
+    name: String,
+    act: hopper::backups::Act,
+}
+
 /// One row of History's list.
 #[derive(Clone, PartialEq)]
 pub(crate) enum Item {
@@ -270,7 +289,7 @@ impl BackupsView {
             },
             Item::File(i, j) => match self.sets.get(*i).and_then(|s| Some((s, s.files.get(*j)?))) {
                 Some((set, f)) => {
-                    let row = self.entry_row(i * 10_000 + j + 1, f, set.when, Some(set_indent(self.hfaces)), self.hfaces, cx);
+                    let row = self.entry_row(i * 10_000 + j + 1, f, set, Some(set_indent(self.hfaces)), self.hfaces, cx);
                     return div().when(self.ends_entry(ix, *i), |d| d.pb_0p5()).child(row).into_any_element();
                 }
                 None => div().into_any_element(),
@@ -396,17 +415,21 @@ impl BackupsView {
         out
     }
 
-    /// The picked files, newest first (open or folded).
+    /// The picked files to undo, newest first (open or folded); once all of
+    /// them are undone, the ones to redo.
     fn picked_files(&self) -> Vec<Saved> {
         let mut out = Vec::new();
         for (i, set) in self.sets.iter().enumerate() {
             for (j, f) in set.files.iter().enumerate() {
                 // A pack update's files are always rows of its fold.
                 let key = if set.files.len() == 1 && set.pack.is_none() { i * 10_000 } else { i * 10_000 + j + 1 };
-                if self.sel.contains(&key.to_string()) && f.change.undoable() {
+                if self.sel.contains(&key.to_string()) && f.can_act() {
                     out.push(f.clone());
                 }
             }
+        }
+        if out.iter().any(|f| f.row.undone.is_none()) {
+            out.retain(|f| f.row.undone.is_none());
         }
         out
     }
@@ -429,11 +452,13 @@ impl BackupsView {
     /// "3 selected · Undo 3 · ✕", over the bottom of the list.
     pub(crate) fn history_bar(&self, cx: &mut Context<Self>) -> AnyElement {
         let n = self.sel.len();
+        let files = self.picked_files();
+        let verb = if files.first().is_some_and(|f| f.row.undone.is_some()) { "Redo" } else { "Undo" };
         let undo = Button::new("hist-sel-undo")
             .small()
             .outline()
-            .label(format!("Undo {n}"))
-            .disabled(self.busy.is_some())
+            .label(format!("{verb} {}", files.len()))
+            .disabled(self.busy.is_some() || files.is_empty())
             .on_click(cx.listener(|this, _, window, cx| {
                 let files = this.picked_files();
                 this.sel.clear();
@@ -498,6 +523,57 @@ impl BackupsView {
         }))
     }
 
+    /// What a row says about its Undo, after its title: that one is running,
+    /// or that it is undone and since when. On the title's line, so no row
+    /// gets taller or moves.
+    fn undone_note(&self, running: Option<String>, undone: Option<String>, cx: &App) -> Option<AnyElement> {
+        running.or(undone).map(|s| widgets::caption(s, cx).text_xs().flex_none().whitespace_nowrap().into_any_element())
+    }
+
+    /// "Undoing…" while one runs for the row.
+    fn running(&self, set: &Set, f: &Saved) -> Option<String> {
+        self.undoing.contains_key(&row_mark(set, f)).then(|| if f.row.undone.is_some() { "Redoing…" } else { "Undoing…" }.into())
+    }
+
+    /// The same for a whole entry, with how far it is when it downloads.
+    fn running_any<'a>(&self, set: &Set, mut files: impl Iterator<Item = &'a Saved>, cx: &App) -> Option<String> {
+        if self.undoing.is_empty() {
+            return None;
+        }
+        let says = files.find_map(|f| self.running(set, f))?;
+        Some(self.store.read(cx).counting(&self.root).unwrap_or(says))
+    }
+
+    /// "Undone 14:05" for an entry undone whole, "2 of 5 undone" for a part.
+    fn undone_part(files: &[&Saved]) -> Option<String> {
+        let acts: Vec<&&Saved> = files.iter().filter(|f| f.change.undoable()).collect();
+        let done: Vec<&hopper::undone::Undone> = acts.iter().filter_map(|f| f.row.undone.as_ref()).collect();
+        match done.len() {
+            0 => None,
+            n if n < acts.len() => Some(format!("{n} of {} undone", acts.len())),
+            _ => done.into_iter().max_by_key(|u| u.at).map(|u| u.says()),
+        }
+    }
+
+    /// Marks the rows of `files` as being undone (or redone) now. Their marks,
+    /// for [`Self::ended`].
+    fn began(&mut self, files: &[Saved], cx: &mut Context<Self>) -> Vec<String> {
+        let marks: Vec<String> = self.sets.iter().flat_map(|s| s.files.iter().filter(|f| files.contains(f)).map(move |f| row_mark(s, f))).collect();
+        self.undoing.extend(marks.iter().map(|m| (m.clone(), false)));
+        cx.notify();
+        marks
+    }
+
+    /// The rows go back to normal once the list, read again, has them as they
+    /// are now.
+    fn ended(&mut self, marks: &[String]) {
+        for m in marks {
+            if let Some(ended) = self.undoing.get_mut(m) {
+                *ended = true;
+            }
+        }
+    }
+
     /// What starts an entry of several files: whoever made it (several
     /// people stacked), or its chevron when History names nobody.
     fn set_lead(&self, set: &Set, faces: bool, chevron: gpui_kit::component::Icon, cx: &mut Context<Self>) -> AnyElement {
@@ -544,10 +620,11 @@ impl BackupsView {
         let beside = self.time_beside(cx);
         let open = self.open.contains(&set.dir);
         let dir = set.dir.clone();
-        let all: Vec<Saved> = set.files.iter().filter(|f| f.change.undoable()).cloned().collect();
-        let undoable = !all.is_empty();
-        let mark = pack.clone();
-        let busy = self.busy.is_some();
+        let undone = set.undone().is_some();
+        let undoable = set.files.iter().any(|f| f.can_act() && f.row.undone.is_some() == undone);
+        let running = self.running_any(set, set.files.iter(), cx);
+        let busy = self.busy.is_some() || running.is_some();
+        let note = self.undone_note(running, Self::undone_part(&set.files.iter().collect::<Vec<_>>()), cx);
         let kids: Vec<String> = (0..set.files.len()).map(|j| (i * 10_000 + j + 1).to_string()).collect();
         let all_picked = kids.iter().all(|k| self.sel.contains(k));
         let head = h_flex()
@@ -572,7 +649,7 @@ impl BackupsView {
         );
         let head = if all_picked { widgets::row_selected(head, cx) } else { head };
         let chevron = gpui_kit::component::Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).small();
-        let lead = self.set_lead(set, faces, chevron.clone(), cx);
+        let lead = div().flex_none().when(undone, |d| d.opacity(0.5)).child(self.set_lead(set, faces, chevron.clone(), cx));
         let muted = cx.theme().muted_foreground;
         let (verb, to) = pack.words();
         // "Updated pack All the Mods 10 to 1.80.0" ("Rolled back pack ..."
@@ -586,21 +663,27 @@ impl BackupsView {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_color(change_color(if pack.goes_back() { Change::RolledBack } else { Change::Updated }, !pack.undone, cx))
+                    .text_color(change_color(if pack.goes_back() { Change::RolledBack } else { Change::Updated }, !pack.undone && !undone, cx))
+                    .when(undone, |d| d.line_through())
                     .child(verb),
             )
-            .child(div().min_w_0().truncate().whitespace_nowrap().font_semibold().child(pack.name.clone()))
-            .when(!pack.version.is_empty(), |r| r.child(div().flex_none().whitespace_nowrap().child(format!("{to} {}", pack.version))))
-            .when(faces, |r| r.child(div().flex_none().text_color(muted).child(chevron)));
+            .child(
+                div().min_w_0().truncate().whitespace_nowrap().font_semibold().when(undone, |d| d.line_through().text_color(muted)).child(pack.name.clone()),
+            )
+            .when(!pack.version.is_empty(), |r| {
+                r.child(div().flex_none().whitespace_nowrap().when(undone, |d| d.line_through().text_color(muted)).child(format!("{to} {}", pack.version)))
+            })
+            .when(faces, |r| r.child(div().flex_none().text_color(muted).child(chevron)))
+            .children(note);
         // What it did, counted: a chip per kind, its configs last.
         let (_, rest) = set.pack_parts();
         let mut chips: Vec<AnyElement> = set
             .pack_counts()
             .into_iter()
-            .map(|(c, n)| widgets::chip(change_color(c, true, cx)).child(format!("{n} {}", c.verb())).into_any_element())
+            .map(|(c, n)| widgets::chip(change_color(c, !undone, cx)).child(format!("{n} {}", c.verb())).into_any_element())
             .collect();
         if !rest.is_empty() {
-            chips.push(widgets::chip(change_color(Change::Edited, true, cx)).child(configs_label(set, &rest)).into_any_element());
+            chips.push(widgets::chip(change_color(Change::Edited, !undone, cx)).child(configs_label(set, &rest)).into_any_element());
         }
         head.child(lead)
             .child(
@@ -615,12 +698,9 @@ impl BackupsView {
             .child(
                 widgets::row_actions(("hist-set-actions", i)).when(undoable, |r| {
                     r.child(
-                        Button::new(("hist-undo-all", i))
-                            .xsmall()
-                            .outline()
-                            .label("Undo all")
+                        turn_button(("hist-undo-all", i), if undone { "Redo all" } else { "Undo all" }, true)
                             .disabled(busy)
-                            .on_click(cx.listener(move |this, _, window, cx| this.undo_set(all.clone(), Some(mark.clone()), None, window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.undo_whole(i, undone, window, cx))),
                     )
                 }),
             )
@@ -633,9 +713,14 @@ impl BackupsView {
         let (_, rest) = set.pack_parts();
         let key = configs_key(&set.dir);
         let open = self.open.contains(&key);
-        let all: Vec<Saved> = rest.iter().map(|&j| &set.files[j]).filter(|f| f.change.undoable()).cloned().collect();
+        let files: Vec<&Saved> = rest.iter().map(|&j| &set.files[j]).collect();
+        let undone = files.iter().filter(|f| f.change.undoable()).all(|f| f.row.undone.is_some());
+        let all: Vec<Saved> = files.iter().filter(|f| f.can_act() && f.row.undone.is_some() == undone).map(|f| (*f).clone()).collect();
         let undoable = !all.is_empty();
-        let busy = self.busy.is_some();
+        let running = self.running_any(set, files.iter().copied(), cx);
+        let busy = self.busy.is_some() || running.is_some();
+        let note = self.undone_note(running, Self::undone_part(&files), cx);
+        let muted = cx.theme().muted_foreground;
         let kids: Vec<String> = rest.iter().map(|j| (i * 10_000 + j + 1).to_string()).collect();
         let all_picked = kids.iter().all(|k| self.sel.contains(k));
         let names = rest.iter().take(3).map(|&j| set.files[j].title()).collect::<Vec<_>>().join(", ") + if rest.len() > 3 { "…" } else { "" };
@@ -666,17 +751,15 @@ impl BackupsView {
         let title = h_flex()
             .gap_1p5()
             .text_sm()
-            .child(div().text_color(change_color(Change::Edited, true, cx)).child("Changed"))
-            .child(configs_label(set, &rest))
-            .child(div().text_color(cx.theme().muted_foreground).child(chevron));
+            .child(div().text_color(change_color(Change::Edited, !undone, cx)).when(undone, |d| d.line_through()).child("Changed"))
+            .child(div().when(undone, |d| d.line_through().text_color(muted)).child(configs_label(set, &rest)))
+            .child(div().text_color(muted).child(chevron))
+            .children(note);
         row.child(v_flex().flex_1().min_w_0().child(title).child(widgets::caption(names, cx).text_xs().truncate()))
             .child(
                 widgets::row_actions(("hist-configs-actions", i)).when(undoable, |r| {
                     r.child(
-                        Button::new(("hist-undo-configs", i))
-                            .xsmall()
-                            .outline()
-                            .label("Undo all")
+                        turn_button(("hist-undo-configs", i), if undone { "Redo all" } else { "Undo all" }, true)
                             .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| this.undo(all.clone(), window, cx))),
                     )
@@ -697,20 +780,23 @@ impl BackupsView {
         if let [f] = set.files.as_slice()
             && set.minecraft.is_none()
         {
-            return self.entry_row(i * 10_000, f, set.when, None, faces, cx).into_any_element();
+            return self.entry_row(i * 10_000, f, set, None, faces, cx).into_any_element();
         }
         let open = self.open.contains(&set.dir);
         let dir = set.dir.clone();
+        let undone = set.undone().is_some();
         // A whole server moved or copied can't be undone from here.
-        let all: Vec<Saved> = set.files.iter().filter(|f| f.change.undoable()).cloned().collect();
-        let undoable = !all.is_empty();
+        let undoable = set.files.iter().any(|f| f.can_act() && f.row.undone.is_some() == undone);
         let n = set.files.len();
         let mods = set.files.iter().filter(|f| f.src.is_some()).count();
         let what = if mods == n { format!("{n} mods") } else { format!("{n} files") };
         // "Removed 3 mods" when they all went the same way.
         let same = set.files.iter().all(|f| f.change == set.files[0].change);
         let label = if same { set.files[0].change.label() } else { "Changed" };
-        let busy = self.busy.is_some();
+        let running = self.running_any(set, set.files.iter(), cx);
+        let busy = self.busy.is_some() || running.is_some();
+        let note = self.undone_note(running, Self::undone_part(&set.files.iter().collect::<Vec<_>>()), cx);
+        let muted = cx.theme().muted_foreground;
         let kids: Vec<String> = (0..n).map(|j| (i * 10_000 + j + 1).to_string()).collect();
         let all_picked = kids.iter().all(|k| self.sel.contains(k));
         let head = h_flex()
@@ -740,7 +826,7 @@ impl BackupsView {
         // Mods 10", their name in bold, and what it came to below.
         let headline = faces.then(|| set.headline()).flatten();
         let people = set.people();
-        let lead = self.set_lead(set, faces, chevron.clone(), cx);
+        let lead = div().flex_none().when(undone, |d| d.opacity(0.5)).child(self.set_lead(set, faces, chevron.clone(), cx));
         let title = match &headline {
             Some(h) => {
                 let who = set.who().or(people.first()).map(Who::label).unwrap_or_default();
@@ -753,18 +839,22 @@ impl BackupsView {
                     .gap_0()
                     .min_w_0()
                     .text_sm()
+                    .when(undone, |r| r.line_through().text_color(muted))
                     .child(div().flex_none().whitespace_nowrap().child(a.to_string()))
                     .when(found, |r| r.child(div().flex_none().font_semibold().child(who.clone())))
                     .child(div().min_w_0().truncate().whitespace_nowrap().child(b.to_string()))
-                    .child(div().flex_none().pl_1().text_color(cx.theme().muted_foreground).child(chevron))
+                    .child(div().flex_none().pl_1().text_color(muted).child(chevron))
             }
             None => h_flex()
                 .gap_1p5()
                 .text_sm()
-                .child(div().text_color(change_color(set.files[0].change, same, cx)).child(label))
+                .when(undone, |r| r.line_through().text_color(muted))
+                .child(div().text_color(change_color(set.files[0].change, same && !undone, cx)).child(label))
                 .child(what)
-                .when(faces, |r| r.child(div().text_color(cx.theme().muted_foreground).child(chevron))),
+                .when(faces, |r| r.child(div().text_color(muted).child(chevron))),
         };
+        // Beside the title, not in it: it isn't struck out with it.
+        let title = h_flex().gap_1p5().min_w_0().child(title).children(note);
         // The counts, unless the headline already says them ("You turned
         // off 2 mods"; "You changed Minecraft to 1.21.4" doesn't).
         let counts = headline.is_some() && (!same || set.minecraft.is_some() || set.who().is_some_and(|w| !w.pack.is_empty()));
@@ -777,16 +867,12 @@ impl BackupsView {
             .child(
                 widgets::row_actions(("hist-set-actions", i)).when(undoable, |r| {
                     // A Minecraft change's says where it goes back to.
-                    let mc = set.minecraft.clone();
                     let hint = set.undo_all_hint();
                     r.child(
-                        Button::new(("hist-undo-all", i))
-                            .xsmall()
-                            .outline()
-                            .label(set.undo_all_label())
+                        turn_button(("hist-undo-all", i), set.undo_all_label(), true)
                             .disabled(busy)
                             .when_some(hint, |b, h| b.tooltip(h))
-                            .on_click(cx.listener(move |this, _, window, cx| this.undo_set(all.clone(), None, mc.clone(), window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.undo_whole(i, undone, window, cx))),
                     )
                 }),
             )
@@ -796,8 +882,9 @@ impl BackupsView {
     /// One file: what happened to it, its versions, when, and Undo.
     /// `faces`: rows start with whoever made the change ("Mia turned off
     /// Sodium"); entries from before History noted that keep a blank there.
-    fn entry_row(&self, key: usize, f: &Saved, when: i64, nest: Option<f32>, faces: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn entry_row(&self, key: usize, f: &Saved, set: &Set, nest: Option<f32>, faces: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let nested = nest.is_some();
+        let when = set.when;
         let (pid, icon, name) = match &f.src {
             Some(r) => {
                 let known = self.project_of(&f.name, cx);
@@ -825,7 +912,10 @@ impl BackupsView {
             _ => name,
         };
         let file = f.clone();
-        let busy = self.busy.is_some();
+        let undone = f.row.undone.is_some();
+        let running = self.running(set, f);
+        let busy = self.busy.is_some() || running.is_some();
+        let muted = cx.theme().muted_foreground;
         let picked = self.sel.contains(&key.to_string());
         let row = h_flex()
             .id(("hist-row", key))
@@ -842,7 +932,7 @@ impl BackupsView {
         let who = f.who.as_ref().filter(|_| !nested);
         let lead = (faces && !nested).then(|| {
             let people: Vec<Who> = who.cloned().into_iter().collect();
-            self.face_column(SharedString::from(format!("hist-more:{}", f.path.display())), &people, cx)
+            div().flex_none().when(undone, |d| d.opacity(0.5)).child(self.face_column(SharedString::from(format!("hist-more:{}", f.path.display())), &people, cx))
         });
         let what = match who {
             Some(w) => h_flex()
@@ -850,7 +940,7 @@ impl BackupsView {
                 .gap_1p5()
                 .child(div().font_semibold().child(w.label()))
                 .child(div().text_color(cx.theme().muted_foreground).child(f.verb())),
-            None => h_flex().flex_none().child(div().text_color(change_color(f.change, true, cx)).child(f.label())),
+            None => h_flex().flex_none().child(div().text_color(change_color(f.change, !undone, cx)).child(f.label())),
         };
         let mut detail = match note {
             Some(n) => n
@@ -892,72 +982,75 @@ impl BackupsView {
                             .gap_1p5()
                             .min_w_0()
                             .text_sm()
-                            .child(what)
-                            .child(self.mod_cell(ElementId::Name(format!("hist-mod:{key}").into()), name, pid, &icon, true, cx)),
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .when(undone, |r| r.line_through().text_color(muted))
+                                    .child(what)
+                                    .child(self.mod_cell(ElementId::Name(format!("hist-mod:{key}").into()), name, pid, &icon, true, cx)),
+                            )
+                            .children(self.undone_note(running, f.row.undone.as_ref().map(|u| u.says()), cx)),
                     )
                     .child(widgets::caption(detail, cx).text_xs().truncate())
                     .children(why.map(|w| widgets::caption(w, cx).text_xs().truncate())),
             )
             .when(!nested && beside, |r| r.child(Self::time_cell(when, cx)))
-            .when(file.change.undoable(), |r| {
+            .when(file.can_act(), |r| {
                 r.child(
-                    Button::new(("hist-undo", key))
-                        .xsmall()
-                        .outline()
-                        .label("Undo")
+                    turn_button(("hist-undo", key), if undone { "Redo" } else { "Undo" }, false)
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| this.undo(vec![file.clone()], window, cx))),
                 )
             })
     }
 
-    /// Undoes entries, newest set first. A mod whose version its site no
-    /// longer has opens the version picker.
+    /// Undoes entries, newest set first, or redoes ones that are undone. A
+    /// mod whose version its site no longer has opens the version picker.
     pub(crate) fn undo(&mut self, files: Vec<Saved>, window: &mut Window, cx: &mut Context<Self>) {
-        self.undo_set(files, None, None, window, cx)
+        self.undo_set(files, None, window, cx)
     }
 
-    /// [`Self::undo`]; with `pack`, the whole pack update is being undone
-    /// (Undo all on its row): when everything in it came back, the pack's own
-    /// record goes back too (pack version, loader, Minecraft version), so
-    /// the update is offered again. With `mc`, a Minecraft change is: the
-    /// version and loader go back too.
-    fn undo_set(
-        &mut self,
-        files: Vec<Saved>,
-        pack: Option<hopper::backups::PackMark>,
-        mc: Option<hopper::backups::McMark>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Undo all (`redo`: Redo all) on entry `i`. A whole pack update also
+    /// puts the pack's own record back once everything in it came back (pack
+    /// version, loader, Minecraft version), so the update is offered again; a
+    /// Minecraft change, the version and loader.
+    fn undo_whole(&mut self, i: usize, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(set) = self.sets.get(i) else { return };
+        let act = set.act(redo);
+        let whole = (set.pack.is_some() || set.minecraft.is_some()).then(|| Whole {
+            name: set.pack.as_ref().map(|p| p.name.clone()).unwrap_or_default(),
+            act: hopper::backups::Act { files: Vec::new(), ..act.clone() },
+        });
+        self.undo_set(act.files, whole, window, cx)
+    }
+
+    fn undo_set(&mut self, files: Vec<Saved>, whole: Option<Whole>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = self.panel.clone() {
-            return self.undo_panel(t, files, pack, mc, window, cx);
+            return self.undo_panel(t, files, whole, window, cx);
         }
+        let (pack, mc) = whole.map(|w| (w.act.pack, w.act.minecraft)).unwrap_or_default();
         let root = self.root.clone();
-        let downloads = files.iter().any(|f| f.download);
-        let (roll_back, takes_out) = (all_updates(&files), all_put_back(&files));
+        let marks = self.began(&files, cx);
         // To see whether "Back to" or Undo all moves the version.
         let version = |s: &crate::store::Store| s.instance(&root).map(|i| (i.game_version.clone(), i.loader.clone()));
         let was = version(self.store.read(cx));
         let Some(slot) = queue_undo(self.store.read(cx), &root, files, pack, mc) else {
+            self.undoing.retain(|m, _| !marks.contains(m));
             window.push_notification(Notification::error("That instance is gone."), cx);
             return;
         };
-        self.busy = Some(undo_busy(downloads, roll_back));
-        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let got = crate::store::work_done(cx.background_executor().clone(), slot).await;
             this.update_in(cx, |this, window, cx| {
-                this.busy = None;
                 // Cancelled while it waited: nothing changed.
                 let Some(UndoDone { done, gone, website, errors, pack_said, mc_said }) = got else {
+                    this.undoing.retain(|m, _| !marks.contains(m));
                     cx.notify();
                     return;
                 };
+                this.ended(&marks);
                 undone(&this.store, &this.root, &done, cx);
-                if !pack_back(&pack_said) {
-                    this.say_put_back(&done, false, roll_back, takes_out, window, cx);
-                }
                 this.changed(cx);
                 this.store.update(cx, |s, _| s.version_went_back(&this.root, was));
                 if let Some((name, r)) = pack_said {
@@ -993,19 +1086,20 @@ impl BackupsView {
         &mut self,
         t: crate::panel_tabs::Target,
         files: Vec<Saved>,
-        pack: Option<hopper::backups::PackMark>,
-        mc: Option<hopper::backups::McMark>,
+        whole: Option<Whole>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (roll_back, takes_out) = (all_updates(&files), all_put_back(&files));
+        let redo = files.iter().all(|f| f.row.undone.is_some());
+        let marks = self.began(&files, cx);
         let picked: Vec<(i64, Saved)> = files.into_iter().filter_map(|f| Some((self.when_of(&f)?, f))).collect();
-        let downloads = picked.iter().any(|(_, f)| f.download);
-        self.busy = Some(undo_busy(downloads, roll_back));
-        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let (done, gone, errors, restart, pack_said, mc_said) = cx
                 .background_spawn(async move {
+                    // A second Undo pressed meanwhile waits its turn, as it
+                    // does for an instance here.
+                    static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
                     let mut done: Vec<String> = Vec::new();
                     let mut gone: Option<(Saved, Gone)> = None;
                     let mut errors = Vec::new();
@@ -1015,18 +1109,15 @@ impl BackupsView {
                     // A whole pack update or Minecraft change is one request
                     // without a name: the panel undoes the entry and puts the
                     // pack's record, or the server's version, back too.
-                    let whole = pack.is_some() || mc.is_some();
                     let requests: Vec<(Saved, serde_json::Value)> = match picked.first() {
-                        Some((when, f)) if whole => vec![(f.clone(), serde_json::json!({ "when": when }))],
-                        _ => picked.iter().map(|(when, f)| (f.clone(), serde_json::json!({ "when": when, "name": f.name }))).collect(),
+                        Some((when, f)) if whole.is_some() => vec![(f.clone(), serde_json::json!({ "when": when, "redo": redo }))],
+                        _ => picked.iter().map(|(when, f)| (f.clone(), serde_json::json!({ "when": when, "name": f.name, "redo": redo }))).collect(),
                     };
                     for (f, body) in &requests {
                         match t.client.post(&t.sp("/mod-backups/undo"), body.clone()) {
                             Ok(v) => {
-                                if let Some(m) = &pack {
-                                    pack_said = hopper::undo::PackRestore::from_json(&v["pack"]).map(|r| (m.name.clone(), r));
-                                }
-                                if mc.is_some() {
+                                if let Some(w) = &whole {
+                                    pack_said = hopper::undo::PackRestore::from_json(&v["pack"]).map(|r| (w.name.clone(), r));
                                     mc_said = hopper::undo::PackRestore::from_json(&v["minecraft"]);
                                 }
                                 restart |= v["restart_needed"].as_bool().unwrap_or(false);
@@ -1045,10 +1136,12 @@ impl BackupsView {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.busy = None;
-                let paths: Vec<std::path::PathBuf> = done.iter().map(std::path::PathBuf::from).collect();
-                if !pack_back(&pack_said) {
-                    this.say_put_back(&paths, restart, roll_back, takes_out, window, cx);
+                this.ended(&marks);
+                // The rows say what was undone: a toast for each would cover the
+                // next Undo buttons. Only the restart is news, said once.
+                if restart && !pack_back(&pack_said) {
+                    struct RestartToLoad;
+                    window.push_notification(Notification::info("Restart the server to load it.").id::<RestartToLoad>(), cx);
                 }
                 if let Some((name, r)) = pack_said {
                     this.say_pack(&name, &r, restart, window, cx);
@@ -1067,26 +1160,6 @@ impl BackupsView {
             .ok();
         })
         .detach();
-    }
-
-    /// "Rolled back X" for an undone update, "Removed X" for an undone "put
-    /// back", "Put back X" for a removal or a config edit, "3 files" counted;
-    /// with a restart hint for a running server.
-    fn say_put_back(&self, done: &[std::path::PathBuf], restart: bool, roll_back: bool, takes_out: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let hint = if restart { ". Restart the server to load it." } else { "" };
-        let verb = match (takes_out, roll_back) {
-            (true, _) => "Removed",
-            (_, true) => "Rolled back",
-            _ => "Put back",
-        };
-        match done {
-            [] => {}
-            [one] => {
-                let n = one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                window.push_notification(Notification::success(format!("{verb} {n}{hint}")), cx)
-            }
-            many => window.push_notification(Notification::success(format!("{verb} {} files{hint}", many.len())), cx),
-        }
     }
 
     /// What happened to the pack's own record after Undo all on its update.
@@ -1169,7 +1242,7 @@ impl BackupsView {
             let Some(when) = self.when_of(&f) else { return };
             let name = f.title();
             self.store.read(cx).spawn_job(format!("Rolling back {name}"), move |job| {
-                t.client.post(&t.sp("/mod-backups/put-back"), serde_json::json!({ "when": when, "name": f.name, "file_id": file.id }))?;
+                t.client.post(&t.sp("/mod-backups/put-back"), serde_json::json!({ "when": when, "name": f.name, "file_id": file.id, "redo": f.row.undone.is_some() }))?;
                 job.detail(format!("Rolled back {}", file.file_name));
                 Ok(crate::store::Msg::Nothing)
             });
@@ -1195,7 +1268,7 @@ impl BackupsView {
                 Ok(crate::store::Msg::InstanceChanged(r2))
             });
         }
-        // The entry leaves History once the job is done.
+        // Its row turns once the job is done.
         let view = cx.entity();
         cx.spawn(async move |_, cx| {
             cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
@@ -1458,28 +1531,12 @@ pub(crate) fn get_from_website(
     window.push_notification(Notification::info(hopper::undo::website_message(&w, true)), cx);
 }
 
-/// Undoing these takes the files out again: each was put back by an Undo.
-fn all_put_back(files: &[Saved]) -> bool {
-    !files.is_empty() && files.iter().all(|f| f.verb() == "put back")
-}
-
 /// Whether Undo is a roll back: updates, with the configs a pack update
 /// changed among them. A removal or a plain config edit is put back instead,
 /// so a mixed set keeps that wording.
 fn all_updates(files: &[Saved]) -> bool {
     files.iter().any(|f| matches!(f.change, Change::Updated))
         && files.iter().all(|f| matches!(f.change, Change::Updated | Change::Edited))
-}
-
-/// The History tab's busy line while an Undo runs.
-fn undo_busy(downloads: bool, roll_back: bool) -> String {
-    match (downloads, roll_back) {
-        (true, true) => "Downloading to roll back…",
-        (true, false) => "Downloading to put it back…",
-        (false, true) => "Rolling back…",
-        (false, false) => "Putting it back…",
-    }
-    .into()
 }
 
 /// History's Undo of `files` in an instance, as a task: it waits its turn
@@ -1509,7 +1566,11 @@ pub(crate) fn queue_undo(
         let id = hopper::hosting::local_api::LocalApi::id_of(root);
         hopper::hosting::local_api::LocalApi::new(root, s.local_panel().get(&id))
     });
-    let verb = if all_updates(&files) { "Rolling back" } else { "Putting back" };
+    let verb = match files.first() {
+        Some(f) if f.row.undone.is_some() => "Redoing",
+        _ if all_updates(&files) => "Rolling back",
+        _ => "Putting back",
+    };
     let title = match files.as_slice() {
         [one] => format!("{verb} {}", one.name),
         many => format!("{verb} {}", hopper::words::count(many.len(), "file")),
@@ -1553,19 +1614,14 @@ pub(crate) fn queue_undo(
         let _row = mc.as_ref().map(|_| hopper::actor::batch(&inst.root, hopper::actor::Who::you()));
         for f in &files {
             match hopper::undo::undo(&mut inst, f) {
-                Ok(p) => {
-                    if mc.is_some() {
-                        hopper::actor::note_switched_back(&inst, f);
-                    }
-                    done.push(p)
-                }
+                Ok(p) => done.push(p),
                 Err(e) => match e.downcast::<Gone>() {
                     Ok(g) if gone.is_none() => gone = Some((f.clone(), g)),
                     Ok(g) => errors.push(format!("{}: {g}", f.name)),
                     // Only the CurseForge website has the file: the
                     // download window gets it, as from the mod's page.
                     Err(e) => match e.downcast::<hopper::cf::WebsiteOnly>() {
-                        Ok(w) => website.push((f.clone(), w)),
+                        Ok(w) => website.push((f.targets().first().unwrap_or(f).clone(), w)),
                         Err(e) => errors.push(format!("{}: {e:#}", f.name)),
                     },
                 },
@@ -1624,14 +1680,12 @@ pub(crate) fn undo_update(
     window
         .spawn(cx, async move |cx| {
             let r2 = root.clone();
-            let sets = cx.background_spawn(async move { hopper::backups::history(&r2) }).await;
+            let sets = cx.background_spawn(async move { hopper::backups::rows(&r2) }).await;
             let set = sets.into_iter().filter(|s| s.when >= since as i64).find(|s| s.pack.as_ref().is_some_and(|p| !p.undone));
             let slot = cx
                 .update(|window, cx| {
-                    let queued = set.and_then(|s| {
-                        let files = s.files.into_iter().filter(|f| f.change.undoable()).collect();
-                        queue_undo(store.read(cx), &root, files, s.pack, None)
-                    });
+                    let act = set.map(|s| s.act(false)).filter(|a| a.pack.is_some());
+                    let queued = act.and_then(|a| queue_undo(store.read(cx), &root, a.files, a.pack, None));
                     if queued.is_none() {
                         window.push_notification(Notification::error("This update isn't in History any more, so it can't be undone."), cx);
                     }

@@ -263,6 +263,7 @@ pub fn get_ready(inst: &Instance, files: &[Saved], job: &Job) -> anyhow::Result<
     use crate::modpack::{Counting, Outcome, Staging, parallel};
     let want: Vec<(&Saved, &Ref)> = files
         .iter()
+        .flat_map(Saved::targets)
         .filter(|f| f.record.is_none() && !f.path.is_file() && f.restore_to.to_lowercase().trim_end_matches(".disabled").ends_with(".jar"))
         .filter_map(|f| Some((f, f.src.as_ref()?)))
         .collect();
@@ -310,7 +311,25 @@ fn entry_of(r: &Ref) -> Addon {
 /// Undoes one History entry in `inst`; returns where the file went back.
 /// The mod's "Only on this PC" mark goes back too, when the change made it
 /// or took it off. The caller saves nothing: the instance is saved here.
+/// Its row in History stays and turns undone; on a row that is undone this
+/// is Redo ([`crate::undone`]).
 pub fn undo(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
+    let root = inst.root.clone();
+    crate::undone::in_place(&root, f, || {
+        let mut back = None;
+        for t in f.targets() {
+            let to = undo_apart(inst, t)?;
+            crate::actor::note_switched_back(inst, t);
+            back.get_or_insert(to);
+        }
+        back.context("Nothing is kept to put back.")
+    })
+}
+
+/// [`undo`] as part of another change (a crash card's "Undo those changes", a
+/// failed upload): what it sets aside is that change's, and the entry leaves
+/// History.
+pub fn undo_apart(inst: &mut Instance, f: &Saved) -> anyhow::Result<PathBuf> {
     with_mark(inst, f, |inst| undo_entry(inst, f))
 }
 
@@ -529,6 +548,11 @@ fn undo_java(inst: &mut Instance, f: &Saved, key: &str) -> anyhow::Result<PathBu
     let rec = crate::actor::read_records(dir).into_iter().find(|r| r.did == did && r.key == key);
     let before = rec.ok_or_else(|| anyhow::anyhow!("This change is no longer in History."))?.addon.file_name;
     let s = &mut inst.settings;
+    let now = match key {
+        "java:args" => s.java_args.clone(),
+        "java:memory" => crate::jvm_share::Memory::of(if s.memory_auto { 0 } else { s.memory_mb }, &s.java_args).text(),
+        _ => s.java_path.clone(),
+    };
     match key {
         // This PC's memory and its own arguments stay as they are now.
         "java:args" => s.java_args = crate::jvm_share::take_in(&before, &s.java_args).text,
@@ -549,6 +573,7 @@ fn undo_java(inst: &mut Instance, f: &Saved, key: &str) -> anyhow::Result<PathBu
         inst.save()?;
     }
     crate::actor::forget_record(dir, key, did);
+    crate::actor::note_java_back(&inst.root, key, &f.name, &now);
     Ok(inst.root.clone())
 }
 
@@ -603,7 +628,9 @@ fn put_entry(inst: &mut Instance, new: Addon, tmp: &Path, on: bool) -> anyhow::R
 /// Puts `file` (one of [`Gone::choices`]) back for entry `f`, whose own
 /// version is gone.
 pub fn put_back_as(inst: &mut Instance, f: &Saved, file: &cf::File, job: Option<&Job>) -> anyhow::Result<PathBuf> {
-    with_mark(inst, f, |inst| put_back_file(inst, f, file, job))
+    let root = inst.root.clone();
+    let t = f.targets().first().unwrap_or(f);
+    crate::undone::in_place(&root, f, || with_mark(inst, t, |inst| put_back_file(inst, t, file, job)))
 }
 
 fn put_back_file(inst: &mut Instance, f: &Saved, file: &cf::File, job: Option<&Job>) -> anyhow::Result<PathBuf> {
@@ -775,7 +802,7 @@ pub fn restore_pack(inst: &mut Instance, m: &crate::backups::PackMark, since: u6
     crate::backups::mark_pack(
         &root,
         since,
-        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, back: Some(!m.goes_back()), came: m.went.clone(), went: m.came.clone(), swaps: m.swaps.iter().map(|(from, to)| (to.clone(), from.clone())).collect(), stayed: Vec::new() },
+        &PackMark { name: m.name.clone(), version: version.clone(), before: Some(was), file_id, undone: true, back: Some(!m.goes_back()), of: m.of, reversed: m.of != 0 && !m.reversed, came: m.went.clone(), went: m.came.clone(), swaps: m.swaps.iter().map(|(from, to)| (to.clone(), from.clone())).collect(), stayed: Vec::new() },
     );
     Ok(PackRestore::Restored { version })
 }
@@ -847,11 +874,12 @@ mod tests {
             put_back: false,
             record: None,
             mark: None,
+            row: Default::default(),
         }
     }
 
     fn set(when: i64, files: Vec<Saved>) -> crate::backups::Set {
-        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None, minecraft: None }
+        crate::backups::Set { dir: PathBuf::from(format!("C:/b/{when}")), when, files, pack: None, minecraft: None, live: Default::default() }
     }
 
     /// "Roll back" on the load-problem notice: the newest update that put the
@@ -1073,7 +1101,7 @@ mod tests {
         let mut inst = Instance { name: "T".into(), root: dir.clone(), game_version: "1.21.4".into(), loader: "neoforge-21.4.90".into(), ..Default::default() };
         inst.save().unwrap();
         local::watch(&dir);
-        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), undone: false };
+        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), ..Default::default() };
         assert_eq!(restore_minecraft(&mut inst, &mark, 5000).unwrap(), PackRestore::Restored { version: "1.21.1".into() });
         let now = crate::instances::load(&dir).unwrap();
         assert_eq!((now.game_version.as_str(), now.loader.as_str()), ("1.21.1", "neoforge-21.1.200"));
@@ -1114,7 +1142,7 @@ mod tests {
     /// stayed on for a version it wasn't made for.
     #[test]
     fn a_put_back_notes_the_mods_it_switched_on_again() {
-        use crate::actor::{Who, batch, note_switched_back};
+        use crate::actor::{Who, batch};
         use crate::backups::Change;
         crate::actor::record_in_tests();
         let dir = std::env::temp_dir().join(format!("hopper-undo-mc-on-{}", std::process::id()));
@@ -1135,7 +1163,6 @@ mod tests {
             let _row = batch(&dir, Who::you());
             for f in &was {
                 undo(&mut inst, f).unwrap();
-                note_switched_back(&inst, f);
             }
             assert_eq!(crate::instances::load(&dir).unwrap().addons[0].enabled, on);
             let now = off(&dir);

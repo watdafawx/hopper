@@ -259,6 +259,7 @@ pub fn minecraft_mark(plan: &ApplyPlan, report: &ApplyReport) -> Option<crate::b
         // No loader step: the loader stayed (vanilla, or the same build).
         from_loader: loader.map(|s| text(&s.from)).unwrap_or_default(),
         undone: false,
+        of: 0,
     })
 }
 

@@ -1137,7 +1137,16 @@ mod tests {
         let edits = super::super::local::take(&root);
         assert_eq!(edits.len(), 1, "{edits:?}");
         assert_eq!((edits[0].key.clone(), edits[0].why.clone()), (Key::JvmArgs, Why::undo_of_last()));
-        assert!(!crate::backups::history(&root).into_iter().flat_map(|s| s.files).any(|f| f.name == "Java arguments"), "the row is gone after its Undo");
+        // The same one row, undone; Redo takes the friend's again.
+        let java = || crate::backups::rows(&root).into_iter().flat_map(|s| s.files).filter(|f| f.name == "Java arguments").collect::<Vec<_>>();
+        let rows = java();
+        assert_eq!((rows.len(), rows[0].row.undone.is_some()), (1, true));
+        assert!(rows[0].detail().contains("-XX:+UseG1GC"), "{}", rows[0].detail());
+        crate::undo::undo(&mut inst, &rows[0]).unwrap();
+        assert_eq!(instances::load(&root).unwrap().settings.java_args, "-Xms2G -Xmx6G -XX:+UseZGC -XX:+ZGenerational");
+        assert_eq!((java().len(), java()[0].row.undone.is_some()), (1, false));
+        crate::undo::undo(&mut inst, &java()[0]).unwrap();
+        super::super::local::take(&root);
         // Far more memory than any PC has: cut to this one's.
         fetch.apply_other(&step(Key::Memory, "-/99999999")).unwrap();
         let s = instances::load(&root).unwrap().settings;

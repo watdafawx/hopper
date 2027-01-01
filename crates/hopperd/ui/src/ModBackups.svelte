@@ -30,9 +30,11 @@
   const cap = $derived(u ? u.max_mb * 1024 * 1024 : 0);
   const over = $derived(!!u && cap > 0 && u.limited > cap);
 
-  async function load() {
+  // `pressed`: after an Undo, which a person asked for, so many in a row
+  // aren't a loop for the request brake to stop (lib/brake.js).
+  async function load(pressed = false) {
     try {
-      data = await api(`${base}/mod-backups`);
+      data = await api(`${base}/mod-backups?rows=1`, { poll: pressed });
       // Rows are keyed by time and name: let go of ones that are gone.
       sel.retain(order);
     } catch (e) {
@@ -40,14 +42,8 @@
     }
   }
 
-  // Undoing an update reads "Roll back" (with the configs a pack update
-  // changed); a removal or a plain config edit is put back, as desktop's
-  // History words it.
-  const rollsBack = (files) =>
-    files.some((f) => f.verb === 'updated') && files.every((f) => f.verb === 'updated' || f.verb === 'changed');
-  // Undoing a "put back" takes the files out again.
-  const doneWord = (files) =>
-    files.length && files.every((f) => f.verb === 'put back') ? 'Removed' : rollsBack(files) ? 'Rolled back' : 'Put back';
+  // The rows say what was undone; a toast for each would cover the next Undo.
+  const sayRestart = (needed) => { if (needed) say('Restart the server to load it.'); };
 
   // A removal whose very same file was added again since: nothing to put
   // back, and History drops the stale entry.
@@ -55,14 +51,56 @@
     if (r.already?.length) say(`${r.already.join(', ')} ${r.already.length === 1 ? 'is' : 'are'} already on the server, so there is nothing to put back.`);
   };
 
+  // The rows an Undo or Redo is under way for, which say so in place. One
+  // pressed meanwhile waits its turn.
+  let running = $state(new Set());
+  let line = Promise.resolve();
+  // The rest of the page is read again once they pause for a second: after
+  // each of many in a row would trip the request brake (lib/brake.js).
+  let changed = false;
+  let later;
+  function turn(keys, work) {
+    running = new Set([...running, ...keys]);
+    const go = line.then(work).catch((e) => say(e.message, true)).finally(() => {
+      const left = new Set(running);
+      for (const k of keys) left.delete(k);
+      running = left;
+      if (changed) {
+        clearTimeout(later);
+        later = setTimeout(() => { changed = false; onChanged(); }, 1000);
+      }
+    });
+    line = go;
+    return go;
+  }
+
+  // What Undo all (or Redo all, once all of it is undone) of these works on.
+  const undoneAll = (files) => {
+    const acts = files.filter((f) => f.undone || f.undo !== false);
+    return acts.length > 0 && acts.every((f) => f.undone);
+  };
+  const acting = (files) => {
+    const redo = undoneAll(files);
+    return files.filter((f) => f.undo !== false && !!f.undone === redo);
+  };
+  // "Undone 14:05" ("by Sam" when it wasn't you), "2 of 5 undone" for a part.
+  function undoneSays(files) {
+    const acts = files.filter((f) => f.undone || f.undo !== false);
+    const done = acts.filter((f) => f.undone);
+    if (!done.length) return '';
+    if (done.length < acts.length) return `${done.length} of ${acts.length} undone`;
+    const u = done.map((f) => f.undone).sort((a, b) => b.at - a.at)[0];
+    const day = dayOf(u.at);
+    return `Undone ${day === 'Today' ? '' : `${day === 'Yesterday' ? 'yesterday' : day} `}${hm(u.at)}${u.by?.name ? ` by ${u.by.name}` : ''}`;
+  }
+  const runs = (s, files) => files.some((f) => running.has(keyOf(s, f)));
+  const note = (s, files) => (runs(s, files) ? (undoneAll(files) ? 'Redoing…' : 'Undoing…') : undoneSays(files));
+
   async function undo(set, file = null) {
-    busy = true;
-    try {
-      const undone = file ? [file] : set.files.filter((f) => f.undo !== false);
-      const r = await post(`${base}/mod-backups/undo`, { when: set.when, name: file?.name ?? (single(set) ? set.files[0].name : null) });
-      // A whole pack update is hundreds of files: counted, not listed.
-      const what = r.restored.length > 3 ? `${r.restored.length} files` : r.restored.join(', ');
-      if (r.restored.length && r.pack?.state !== 'restored') say(`${doneWord(undone)} ${what}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
+    const undone = file ? [file] : acting(set.files);
+    await turn(undone.map((f) => keyOf(set, f)), async () => {
+      const r = await post(`${base}/mod-backups/undo`, { when: set.when, name: file?.name ?? (single(set) ? set.files[0].name : null), redo: !!undone[0]?.undone });
+      sayRestart(r.restart_needed && r.pack?.state !== 'restored');
       sayAlready(r);
       for (const e of r.errors) say(e, true);
       // A whole pack update put back also puts back the pack's own record.
@@ -75,16 +113,12 @@
         if (!r.gone.choices.length) say(`${r.gone.title}: ${r.gone.message}. It has no other version for this Minecraft and loader, so it can't be rolled back.`, true);
         else {
           picked = r.gone.closest;
-          pick = { when: set.when, ...r.gone };
+          pick = { when: set.when, redo: !!undone[0]?.undone, ...r.gone };
         }
       }
-      await load();
-      if (r.restored.length) onChanged();
-    } catch (e) {
-      say(e.message, true);
-    } finally {
-      busy = false;
-    }
+      await load(true);
+      if (r.restored.length) changed = true;
+    });
   }
 
   // Rows picked by click, Ctrl / Shift click, or press and drag across rows,
@@ -176,6 +210,8 @@
     paintDown(e, 'hist', i, true, () => {});
   }
   function rowClick(e, k) {
+    // The row stays after its Undo: pressing that must not leave it picked.
+    if (e.target.closest('.turn')) return;
     sel.click(k, e, order);
   }
   // A fold: Ctrl / Shift click picks or lets go of its files; a drag over it picks them.
@@ -213,18 +249,14 @@
   const cfgPicked = (s) => restOf(s).every((f) => sel.has(keyOf(s, f)));
   // Undo all on the configs fold: just those files of the entry.
   async function undoConfigs(s) {
-    busy = true;
-    try {
-      const r = await post(`${base}/mod-backups/undo`, { when: s.when, names: restOf(s).filter((f) => f.undo !== false).map((f) => f.name) });
-      if (r.restored.length) say(`${doneWord(restOf(s))} ${r.restored.length} file${r.restored.length === 1 ? '' : 's'}.${r.restart_needed ? ' Restart the server to load them.' : ''}`);
+    const files = acting(restOf(s));
+    await turn(files.map((f) => keyOf(s, f)), async () => {
+      const r = await post(`${base}/mod-backups/undo`, { when: s.when, names: files.map((f) => f.name), redo: !!files[0]?.undone });
+      sayRestart(r.restart_needed);
       for (const e of r.errors) say(e, true);
-      await load();
-      if (r.restored.length) onChanged();
-    } catch (e) {
-      say(e.message, true);
-    } finally {
-      busy = false;
-    }
+      await load(true);
+      if (r.restored.length) changed = true;
+    });
   }
   // A press on a fold's head starts a drag that picks what it passes.
   function headDown(e) {
@@ -233,17 +265,21 @@
     start = null;
     window.addEventListener('pointerup', () => { held = false; start = null; }, { once: true, capture: true });
   }
-  // Undoes the picked rows, newest first, one after the other.
-  async function undoPicked() {
+  // The picked rows to undo; once all of them are undone, the ones to redo.
+  const pickedRows = $derived.by(() => {
     const rows = [];
     for (const s of data?.sets ?? []) for (const f of s.files) if (sel.has(keyOf(s, f)) && f.undo !== false) rows.push([s, f]);
+    return rows.some(([, f]) => !f.undone) ? rows.filter(([, f]) => !f.undone) : rows;
+  });
+  // Undoes the picked rows, newest first, one after the other.
+  async function undoPicked() {
+    const rows = pickedRows;
     sel.clear();
-    busy = true;
-    const restored = [];
-    let restart = false;
-    try {
+    await turn(rows.map(([s, f]) => keyOf(s, f)), async () => {
+      const restored = [];
+      let restart = false;
       for (const [s, f] of rows) {
-        const r = await post(`${base}/mod-backups/undo`, { when: s.when, name: f.name });
+        const r = await post(`${base}/mod-backups/undo`, { when: s.when, name: f.name, redo: !!f.undone });
         restored.push(...r.restored);
         restart ||= r.restart_needed;
         sayAlready(r);
@@ -252,19 +288,15 @@
           if (!r.gone.choices.length) say(`${r.gone.title}: ${r.gone.message}. It has no other version for this Minecraft and loader, so it can't be rolled back.`, true);
           else {
             picked = r.gone.closest;
-            pick = { when: s.when, ...r.gone };
+            pick = { when: s.when, redo: !!f.undone, ...r.gone };
             break;
           }
         }
       }
-      if (restored.length) say(`${doneWord(rows.map(([, f]) => f))} ${restored.length} file${restored.length === 1 ? '' : 's'}.${restart ? ' Restart the server to load it.' : ''}`);
-      await load();
-      if (restored.length) onChanged();
-    } catch (e) {
-      say(e.message, true);
-    } finally {
-      busy = false;
-    }
+      sayRestart(restart);
+      await load(true);
+      if (restored.length) changed = true;
+    });
   }
 
   async function putBack() {
@@ -274,7 +306,7 @@
     if (!c) return;
     busy = true;
     try {
-      const r = await post(`${base}/mod-backups/put-back`, { when: p.when, name: p.name, file_id: c.id });
+      const r = await post(`${base}/mod-backups/put-back`, { when: p.when, name: p.name, file_id: c.id, redo: p.redo });
       say(`Rolled back ${r.restored.join(', ')}.${r.restart_needed ? ' Restart the server to load it.' : ''}`);
       await load();
       onChanged();
@@ -367,19 +399,20 @@
   {@const k = keyOf(s, f)}
   {@const i = order.indexOf(k)}
   {@const w = nested ? null : f.who}
-  <div class="row ent row-hover" class:nested class:row-sel={sel.has(k)} style:padding-left={nested ? indent(s) : null} role="presentation" onpointerdown={(e) => down(e, i)} onpointerenter={(e) => paintOver(e, 'hist', i, setAt)} onclick={(e) => rowClick(e, k)}>
+  <div class="row ent row-hover" class:nested class:undone={!!f.undone} class:row-sel={sel.has(k)} style:padding-left={nested ? indent(s) : null} role="presentation" onpointerdown={(e) => down(e, i)} onpointerenter={(e) => paintOver(e, 'hist', i, setAt)} onclick={(e) => rowClick(e, k)}>
     {#if faces && !nested}{@render lead(w ? [w] : [])}{/if}
     <div class="col grow">
       <div class="row t">
         {#if w}<b class="who">{label(w)}</b><span class="verb">{f.verb}</span>{:else}<span class="ch {tone(f.change)}">{f.label ?? f.change}</span>{/if}
         {#if f.icon}<img src={f.icon} alt="" width="16" height="16" loading="lazy" />{/if}
-        <span class="ell" title={f.name}>{f.title}</span>
+        <span class="ell ttl" title={f.name}>{f.title}</span>
+        {#if note(s, [f])}<span class="tiny muted nw note">{note(s, [f])}</span>{/if}
       </div>
       <span class="tiny muted ell">{f.detail}</span>
     </div>
     {#if !nested}<span class="tiny muted nw" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>{/if}
     <!-- A move or copy between panels can't be undone from here: no Undo. -->
-    {#if f.undo !== false}<button class="btn sm" disabled={busy} onclick={() => undo(s, nested ? f : null)}>Undo</button>{/if}
+    {#if f.undo !== false}<button class="btn sm turn" disabled={busy || running.has(k)} onclick={() => undo(s, nested ? f : null)}>{f.undone ? 'Redo' : 'Undo'}</button>{/if}
   </div>
 {/snippet}
 
@@ -412,15 +445,16 @@
                  open, its mods first and its configs in a fold of their own. -->
             {@const ps = setPeople(s)}
             {@const rest = restOf(s)}
-            <div class="row ent row-hover" class:row-sel={headPicked(s)} role="presentation" onpointerdown={headDown} onpointerenter={(e) => headEnter(e, s)}>
+            <div class="row ent row-hover" class:undone={undoneAll(s.files)} class:row-sel={headPicked(s)} role="presentation" onpointerdown={headDown} onpointerenter={(e) => headEnter(e, s)}>
               <button class="nm grow" onclick={(e) => headClick(e, s)}>
                 {#if faces}
                   {@render lead(ps)}
                 {:else if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}
                 <span class="col grow pk">
                   <span class="row t">
-                    <span class="ch" class:blue={!s.pack.undone && !packBack(s.pack)} class:warn={!s.pack.undone && packBack(s.pack)} class:muted={s.pack.undone}>{s.pack_words[0]}</span><b class="ell">{s.pack.name}</b>{#if s.pack.version}<span class="nw">{s.pack_words[1]} {s.pack.version}</span>{/if}
+                    <span class="ch" class:blue={!s.pack.undone && !packBack(s.pack)} class:warn={!s.pack.undone && packBack(s.pack)} class:muted={s.pack.undone}>{s.pack_words[0]}</span><b class="ell ttl">{s.pack.name}</b>{#if s.pack.version}<span class="nw ttl">{s.pack_words[1]} {s.pack.version}</span>{/if}
                     {#if faces}<span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{/if}
+                    {#if note(s, s.files)}<span class="tiny muted nw note">{note(s, s.files)}</span>{/if}
                   </span>
                   <span class="row cnts">
                     {#each s.counts ?? [] as c (c.change)}<span class="chip cnt ink {tone(c.change)}">{c.n} {c.verb}</span>{/each}
@@ -429,19 +463,19 @@
                 </span>
               </button>
               <span class="tiny muted nw" title={`${dateOf(iso(s.when))} · ${ago(iso(s.when))}`}>{hm(s.when)}</span>
-              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
+              {#if acting(s.files).length}<button class="btn sm turn all" disabled={busy || runs(s, s.files)} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
             </div>
             {#if open.has(setKey(s))}
               {#each modsOf(s) as f, j (j)}{@render entry(s, f, true)}{/each}
               {#if rest.length}
-                <div class="row ent row-hover nested" class:row-sel={cfgPicked(s)} style:padding-left={indent(s)} role="presentation" onpointerdown={headDown} onpointerenter={(e) => cfgEnter(e, s)}>
+                <div class="row ent row-hover nested" class:undone={undoneAll(rest)} class:row-sel={cfgPicked(s)} style:padding-left={indent(s)} role="presentation" onpointerdown={headDown} onpointerenter={(e) => cfgEnter(e, s)}>
                   <button class="nm grow" onclick={(e) => cfgClick(e, s)}>
                     <span class="col grow">
-                      <span class="row t"><span class="ch pri">Changed</span>{s.parts.rest_label}<span class="chev">{#if open.has(cfgKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span></span>
+                      <span class="row t"><span class="ch pri">Changed</span><span class="ttl">{s.parts.rest_label}</span><span class="chev">{#if open.has(cfgKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{#if note(s, rest)}<span class="tiny muted nw note">{note(s, rest)}</span>{/if}</span>
                       <span class="tiny muted ell">{rest.slice(0, 3).map((f) => f.title).join(', ') + (rest.length > 3 ? '…' : '')}</span>
                     </span>
                   </button>
-                  {#if rest.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} onclick={() => undoConfigs(s)}>Undo all</button>{/if}
+                  {#if acting(rest).length}<button class="btn sm turn all" disabled={busy || runs(s, rest)} onclick={() => undoConfigs(s)}>{undoneAll(rest) ? 'Redo all' : 'Undo all'}</button>{/if}
                 </div>
                 {#if open.has(cfgKey(s))}
                   {#each rest as f, j (j)}{@render entry(s, f, true)}{/each}
@@ -453,7 +487,7 @@
           {:else}
             {@const ps = setPeople(s)}
             {@const names = s.files.slice(0, 3).map((f) => f.title).join(', ') + (s.files.length > 3 ? '…' : '')}
-            <div class="row ent row-hover" class:row-sel={headPicked(s)} role="presentation" onpointerdown={(e) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) { held = true; start = null; window.addEventListener('pointerup', () => { held = false; start = null; }, { once: true, capture: true }); } }} onpointerenter={(e) => headEnter(e, s)}>
+            <div class="row ent row-hover" class:undone={undoneAll(s.files)} class:row-sel={headPicked(s)} role="presentation" onpointerdown={(e) => { if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) { held = true; start = null; window.addEventListener('pointerup', () => { held = false; start = null; }, { once: true, capture: true }); } }} onpointerenter={(e) => headEnter(e, s)}>
               <button class="nm grow" onclick={(e) => headClick(e, s)}>
                 {#if faces}
                   {@render lead(ps)}
@@ -461,16 +495,16 @@
                 <span class="col grow">
                   {#if faces && s.head}
                     {@const [a, who, b] = headParts(s)}
-                    <span class="row t"><span class="ell">{a}{#if who}<b class="who">{who}</b>{/if}{b}</span><span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span></span>
+                    <span class="row t"><span class="ell ttl">{a}{#if who}<b class="who">{who}</b>{/if}{b}</span><span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{#if note(s, s.files)}<span class="tiny muted nw note">{note(s, s.files)}</span>{/if}</span>
                     <span class="tiny muted ell">{!same(s) || s.minecraft || ps[0]?.pack ? `${s.summary} · ` : ''}{names}</span>
                   {:else}
-                    <span class="row t"><span class="ch {same(s) ? tone(s.files[0].change) : 'muted'}">{same(s) ? s.files[0].change : 'Changed'}</span>{s.files.length} {s.files.every((f) => f.project_id) ? 'mods' : 'files'}{#if faces}<span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{/if}</span>
+                    <span class="row t"><span class="ch {same(s) ? tone(s.files[0].change) : 'muted'}">{same(s) ? s.files[0].change : 'Changed'}</span><span class="ttl">{s.files.length} {s.files.every((f) => f.project_id) ? 'mods' : 'files'}</span>{#if faces}<span class="chev">{#if open.has(setKey(s))}<ChevronDown size={13} />{:else}<ChevronRight size={13} />{/if}</span>{/if}{#if note(s, s.files)}<span class="tiny muted nw note">{note(s, s.files)}</span>{/if}</span>
                     <span class="tiny muted ell">{names}</span>
                   {/if}
                 </span>
               </button>
               <span class="tiny muted nw">{hm(s.when)}</span>
-              {#if s.files.some((f) => f.undo !== false)}<button class="btn sm" disabled={busy} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
+              {#if acting(s.files).length}<button class="btn sm turn all" disabled={busy || runs(s, s.files)} title={s.undo_hint ?? undefined} onclick={() => undo(s)}>{s.undo_all ?? 'Undo all'}</button>{/if}
             </div>
             {#if open.has(setKey(s))}
               {#each s.files as f, j (j)}{@render entry(s, f, true)}{/each}
@@ -482,7 +516,7 @@
   {/if}
   {#if sel.many}
     <SelectionBar n={sel.size} onClear={() => sel.clear()}>
-      <button class="btn sm" disabled={busy} onclick={undoPicked}>Undo {sel.size}</button>
+      <button class="btn sm" disabled={busy || !pickedRows.length} onclick={undoPicked}>{pickedRows[0]?.[1].undone ? 'Redo' : 'Undo'} {pickedRows.length}</button>
     </SelectionBar>
   {/if}
   <div class="row small foot">
@@ -522,7 +556,7 @@
 <style>
   .bk { gap: 8px; }
   .ent { user-select: none; }
-  .list { border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 6px; }
+  .list { container-type: inline-size; border: 1px solid var(--line); border-radius: var(--radius-lg); padding: 6px; }
   .day { padding: 8px 8px 4px; color: var(--subtle); font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
   .ent { gap: 10px; padding: 6px 8px; border-radius: var(--radius); }
   /* Under the head's text: past its face and gap. */
@@ -535,6 +569,19 @@
   .ch.pri { color: var(--ink-acc); }
   .ch.muted { color: var(--ink-subtle); }
   .ch.green { color: var(--ink-green); }
+  /* Undone: struck out and quiet, in the same place and as tall as before. */
+  .undone .ttl, .undone .ch, .undone .t .who, .undone .verb { color: var(--ink-subtle); text-decoration: line-through; }
+  .undone .faces, .undone .cnts, .undone .t img { opacity: 0.5; }
+  /* Undo and Redo are one width, so pressing one moves nothing beside it. */
+  .turn { min-width: 52px; justify-content: center; }
+  .turn.all { min-width: 70px; }
+  /* Narrow: the note would squeeze out the mod's name, so it takes the place
+     of the second line (same height). */
+  @container (max-width: 480px) {
+    .col:has(> .t > .note) { position: relative; }
+    .col:has(> .t > .note) > :not(.t) { visibility: hidden; }
+    .note { position: absolute; left: 0; bottom: 0; }
+  }
   .nm { display: flex; align-items: center; gap: 10px; text-align: left; min-width: 0; }
   .who { font-weight: 600; }
   .verb { color: var(--subtle); flex: none; }

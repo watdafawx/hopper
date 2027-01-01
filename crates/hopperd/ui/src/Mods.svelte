@@ -381,7 +381,7 @@
 
   async function loadBackupCount() {
     try {
-      backupCount = (await api(`${base}/mod-backups`)).sets.length;
+      backupCount = (await api(`${base}/mod-backups?rows=1`)).sets.length;
     } catch {
       backupCount = null;
     }

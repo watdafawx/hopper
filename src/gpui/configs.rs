@@ -2169,6 +2169,7 @@ impl Render for HistoryPanel {
                                     .when(ch.undone, |d| d.line_through().text_color(theme.muted_foreground))
                                     .child(ch.label.clone()),
                             )
+                            .children(ch.undone_says().map(|s| widgets::caption(s, cx).text_xs().flex_none()))
                             .child(if ch.undone {
                                 Button::new(SharedString::from(format!("redo:{id}")))
                                     .xsmall()

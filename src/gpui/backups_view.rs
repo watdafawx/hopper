@@ -90,6 +90,10 @@ pub struct BackupsView {
     comparing: HashSet<String>,
     /// What's running (a snapshot or restore), shown instead of the intro.
     pub(crate) busy: Option<String>,
+    /// The rows an Undo or Redo is under way for ([`crate::history_view`]'s
+    /// row marks): they say so in place. `true` once it ended, until the list
+    /// is read again.
+    pub(crate) undoing: HashMap<String, bool>,
     /// A panel's History couldn't be read.
     error: Option<String>,
     /// The snapshot to show open the first time the list loads, instead of
@@ -100,7 +104,7 @@ pub struct BackupsView {
     _peek_watch: Option<Subscription>,
     /// Redraws when icons arrive.
     _store_watch: Option<Subscription>,
-    /// An Undo that downloads counts its files in the busy line.
+    /// What runs counts its files as it goes.
     _tick_watch: Option<Subscription>,
 }
 
@@ -115,7 +119,7 @@ impl BackupsView {
             let at = root.clone();
             let (sets, projects, stems, notes) = cx
                 .background_spawn(async move {
-                    let mut sets = hopper::backups::history(&root);
+                    let mut sets = hopper::backups::rows(&root);
                     // A change applied for this PC's own answer is filed under
                     // this PC's member id: that is "You", not a friend.
                     if !me.is_empty() {
@@ -133,6 +137,7 @@ impl BackupsView {
                 .await;
             this.update(cx, |this, cx| {
                 this.sets = sets;
+                this.undoing.retain(|_, ended| !*ended);
                 this.stems = stems;
                 this.notes = notes;
                 // Row keys are positions: they mean other rows now.
@@ -166,10 +171,11 @@ impl BackupsView {
     /// A panel server's History: the same sets, sent by its panel.
     fn reload_panel(&mut self, t: crate::panel_tabs::Target, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let r = cx.background_spawn(async move { t.client.get(&t.sp("/mod-backups")).map_err(|e| format!("{e:#}")) }).await;
+            let r = cx.background_spawn(async move { t.client.get(&t.sp("/mod-backups?rows=1")).map_err(|e| format!("{e:#}")) }).await;
             this.update(cx, |this, cx| {
                 this.sel.clear();
                 this.sets_loaded = true;
+                this.undoing.retain(|_, ended| !*ended);
                 match r {
                     Ok(v) => {
                         this.error = None;
@@ -1055,6 +1061,7 @@ fn open_with(store: Entity<Store>, root: PathBuf, panel: Option<crate::panel_tab
             changes: HashMap::new(),
             comparing: HashSet::new(),
             busy: None,
+            undoing: HashMap::new(),
             error: None,
             focus: snap,
             peek: None,
@@ -1065,7 +1072,7 @@ fn open_with(store: Entity<Store>, root: PathBuf, panel: Option<crate::panel_tab
         v._store_watch = Some(cx.observe(&v.store, |_, _, cx| cx.notify()));
         let ticks = v.store.read(cx).job_ticks().clone();
         v._tick_watch = Some(cx.observe(&ticks, |this: &mut BackupsView, _, cx| {
-            if this.busy.is_some() {
+            if this.busy.is_some() || !this.undoing.is_empty() {
                 cx.notify();
             }
         }));

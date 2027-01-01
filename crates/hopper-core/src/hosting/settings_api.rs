@@ -357,6 +357,7 @@ pub fn change_version(root: &Path, b: VersionChange, who: crate::actor::Who, job
             from: r.from.minecraft.clone(),
             from_loader: format!("{}-{}", r.from.kind, r.from.version),
             undone: false,
+            of: 0,
         };
         let done = vc::apply_mods(root, &mark, &b.mods, b.update_mods, b.off_none, b.off_unknown, who, job);
         r.notes.extend(done.notes());

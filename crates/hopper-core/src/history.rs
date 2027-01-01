@@ -37,6 +37,9 @@ pub struct Change {
     /// The server the sync was for, to show its history.
     pub server: PathBuf,
     pub undone: bool,
+    /// When (unix seconds); 0 for one undone before Hopper noted it.
+    #[serde(default)]
+    pub undone_at: i64,
     /// A file on a Hopper Server whose `backup` says what was there before
     /// (`None`: nothing). Entries from before this can't be undone there.
     #[serde(default)]
@@ -44,6 +47,12 @@ pub struct Change {
 }
 
 impl Change {
+    /// "Undone 14:05", once it is ([`crate::undone::Undone::says`]).
+    pub fn undone_says(&self) -> Option<String> {
+        let at = crate::undone::Undone { at: self.undone_at, ..Default::default() };
+        self.undone.then(|| if self.undone_at == 0 { "Undone".into() } else { at.says() })
+    }
+
     /// The file this change wrote or removed.
     fn target(&self) -> Option<&Path> {
         match self.action {
@@ -182,6 +191,7 @@ pub fn entries(server: &Path, side: &str, root: &Path, results: &[SyncResult]) -
             backup_root: root.to_path_buf(),
             server: server.to_path_buf(),
             undone: false,
+            undone_at: 0,
             server_kept: crate::hopperd::is_remote_root(shown),
         });
     }
@@ -200,6 +210,8 @@ pub struct Recent {
     pub undo: Vec<u64>,
     /// What Redo brings back, when the whole sync was undone.
     pub redo: Vec<u64>,
+    /// "Undone 14:05", with `redo`.
+    pub undone: Option<String>,
     /// Why Undo can't work here, when it can't.
     pub blocked: Option<&'static str>,
 }
@@ -266,7 +278,8 @@ fn summarize(batch: &[Change]) -> Recent {
     // Redo once everything that can be undone is.
     let redo = if undo.is_empty() { batch.iter().filter(|c| c.undone).map(|c| c.id).collect() } else { Vec::new() };
     let blocked = batch.iter().find_map(Change::blocked);
-    Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo, blocked }
+    let undone = batch.iter().filter(|_| !redo.is_empty()).max_by_key(|c| c.undone_at).and_then(Change::undone_says);
+    Recent { what, names: names.join(", "), time: batch.first().map(|c| c.time.clone()).unwrap_or_default(), undo, redo, undone, blocked }
 }
 
 /// Changes for one server, newest first.
@@ -342,6 +355,7 @@ fn undo_one(c: &mut Change) -> anyhow::Result<()> {
         }
     }
     c.undone = true;
+    c.undone_at = crate::time::now();
     Ok(())
 }
 
@@ -479,6 +493,7 @@ pub fn turn_on_server(client: &crate::hopperd::Client, id: &str, rel: &str, c: &
         (Action::Removed, true) => {}
     }
     c.undone = undo;
+    c.undone_at = crate::time::now();
     Ok(())
 }
 
@@ -508,6 +523,7 @@ mod tests {
             backup_root: PathBuf::new(),
             server: PathBuf::new(),
             undone,
+            undone_at: 0,
             server_kept: false,
         };
         let r = summarize(&[
@@ -550,6 +566,7 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            undone_at: 0,
             server_kept: false,
         };
         undo_one(&mut c).unwrap();
@@ -583,6 +600,7 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            undone_at: 0,
             server_kept: false,
         };
         undo_one(&mut c).unwrap();
@@ -608,6 +626,7 @@ mod tests {
             backup_root: root.clone(),
             server: root,
             undone: false,
+            undone_at: 0,
             server_kept,
         }
     }
@@ -688,6 +707,7 @@ mod tests {
             backup_root: root.join("server"),
             server: root.join("server"),
             undone: false,
+            undone_at: 0,
             server_kept: false,
         };
         undo_one(&mut c).unwrap();

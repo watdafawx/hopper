@@ -137,6 +137,7 @@ pub fn change(root: &Path, p: &Plan, job: &Job) -> anyhow::Result<Outcome> {
             from: inst.game_version.clone(),
             from_loader: inst.loader.clone(),
             undone: false,
+            of: 0,
         };
         out.mods = apply_mods(root, &mark, &p.fits, p.update, p.off_none, p.off_unknown, p.who.clone(), job);
     }

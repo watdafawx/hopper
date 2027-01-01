@@ -4,7 +4,7 @@
 use crate::mcp_data::{find, json_reply};
 use crate::store::Store;
 use gpui_kit::*;
-use hopper::backups::{self, Change, Set};
+use hopper::backups::{self, Set};
 use hopper::instances::Instance;
 use hopper::mcp::{Reply, text};
 use serde_json::{Value, json};
@@ -149,11 +149,6 @@ fn remove(store: Entity<Store>, inst: Instance, args: Value, reply: Sender<Reply
     .detach();
 }
 
-/// Records of a whole server moving or a backup being restored have no Undo.
-fn undoable(c: &Change) -> bool {
-    !matches!(c, Change::Moved | Change::Copied | Change::Restored)
-}
-
 fn set_id(s: &Set) -> String {
     s.dir.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
@@ -161,7 +156,7 @@ fn set_id(s: &Set) -> String {
 fn history(inst: Instance, args: Value, reply: Sender<Reply>, cx: &mut App) {
     let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 200) as usize;
     cx.background_spawn(async move {
-        let v: Vec<Value> = backups::history(&inst.root)
+        let v: Vec<Value> = backups::rows(&inst.root)
             .iter()
             .take(limit)
             .map(|s| {
@@ -176,7 +171,8 @@ fn history(inst: Instance, args: Value, reply: Sender<Reply>, cx: &mut App) {
                         "change": format!("{:?}", f.change),
                         "now": f.now,
                         "by": f.who.as_ref().map(|w| w.name.clone()),
-                        "can_undo": undoable(&f.change),
+                        "undone": f.row.undone.is_some(),
+                        "can_undo": f.can_act(),
                     })).collect::<Vec<_>>(),
                 })
             })
@@ -192,21 +188,18 @@ fn undo(store: Entity<Store>, inst: Instance, args: Value, reply: Sender<Reply>,
         return;
     };
     let names: Option<Vec<String>> = args["names"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let redo = args["redo"].as_bool().unwrap_or(false);
     let root = inst.root.clone();
     let found = cx.background_spawn(async move {
-        let set = backups::history(&root).into_iter().find(|s| set_id(s) == id).ok_or("No such History entry (history)")?;
-        let files: Vec<_> = set
-            .files
-            .iter()
-            .filter(|f| undoable(&f.change) && names.as_ref().is_none_or(|n| n.contains(&f.name)))
-            .cloned()
-            .collect();
+        let set = backups::rows(&root).into_iter().find(|s| set_id(s) == id).ok_or("No such History entry (history)")?;
+        let act = set.act(redo);
+        let files: Vec<_> = act.files.into_iter().filter(|f| names.as_ref().is_none_or(|n| n.contains(&f.name))).collect();
         if files.is_empty() {
-            return Err("Nothing there to undo".to_string());
+            return Err(format!("Nothing there to {}", if redo { "redo" } else { "undo" }));
         }
         // Undoing all of a pack update or Minecraft change moves the version
         // back too; part of one doesn't.
-        let (pack, mc) = if names.is_none() { (set.pack, set.minecraft) } else { (None, None) };
+        let (pack, mc) = if names.is_none() { (act.pack, act.minecraft) } else { (None, None) };
         Ok((files, pack, mc))
     });
     cx.spawn(async move |cx| {

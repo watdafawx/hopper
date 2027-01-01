@@ -176,6 +176,15 @@ pub fn execute_local(ops: Vec<SyncOp>, server_root: &Path) -> Vec<SyncResult> {
     execute_local_watch(ops, server_root, &|_, _, _| {})
 }
 
+/// The file `op` sets aside, when it sets one aside.
+fn set_aside(op: &SyncOp) -> Option<PathBuf> {
+    Some(match op {
+        SyncOp::Copy { dst, .. } => dst.clone(),
+        SyncOp::Delete { path } | SyncOp::Retire { path, .. } => path.clone(),
+        SyncOp::Disable { path } | SyncOp::Enable { path } => disabled_path(path),
+    })
+}
+
 /// [`execute_local`], telling `each` the operation it starts (by index) and,
 /// with `ended`, how it went.
 fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize, &SyncOp, Option<Option<&str>>)) -> Vec<SyncResult> {
@@ -196,6 +205,11 @@ fn execute_local_watch(ops: Vec<SyncOp>, server_root: &Path, each: &dyn Fn(usize
             SyncOp::Disable { path } => disable(path, &backup_dir),
             SyncOp::Enable { path } => enable(path, &backup_dir),
         };
+        // Where it came from and who did it, as any file set aside: History
+        // named nobody for these and guessed where they go back to.
+        if let (Ok(Some(saved)), Some(from)) = (&r, set_aside(&op).as_deref().and_then(|p| p.strip_prefix(server_root).ok())) {
+            crate::backups::record(&backup_dir, saved, &from.to_string_lossy());
+        }
         let done = match r {
             Ok(backup) => SyncResult { op, ok: true, error: None, backup },
             Err(e) => SyncResult { op, ok: false, error: Some(format!("{e:#}")), backup: None },
@@ -331,6 +345,31 @@ fn copy(src: &Path, dst: &Path, backup_dir: &Path) -> anyhow::Result<Option<Path
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What copying over from a server replaces is noted as any file set
+    /// aside: History read "Rolled back" with nobody's name.
+    #[test]
+    fn a_synced_files_old_copy_names_who_and_where() {
+        let root = std::env::temp_dir().join(format!("hopper-sync-named-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (pack, server) = (root.join("pack"), root.join("server"));
+        fs::create_dir_all(pack.join("mods")).unwrap();
+        fs::create_dir_all(server.join("config")).unwrap();
+        fs::write(server.join("config/x.jar"), "new").unwrap();
+        fs::create_dir_all(pack.join("config")).unwrap();
+        fs::write(pack.join("config/x.jar"), "old").unwrap();
+        fs::write(pack.join("mods/gone.jar"), "gone").unwrap();
+        let ops = vec![
+            SyncOp::Copy { src: server.join("config/x.jar"), dst: pack.join("config/x.jar") },
+            SyncOp::Delete { path: pack.join("mods/gone.jar") },
+        ];
+        assert!(execute_local(ops, &pack).iter().all(|r| r.ok));
+        let files: Vec<_> = crate::backups::list(&pack).into_iter().flat_map(|s| s.files).collect();
+        let mut got: Vec<_> = files.iter().map(|f| (f.restore_to.as_str(), f.who.as_ref().is_some_and(|w| w.is_you()))).collect();
+        got.sort();
+        assert_eq!(got, [("config/x.jar", true), ("mods/gone.jar", true)]);
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn copy_backs_up_the_file_it_replaces() {

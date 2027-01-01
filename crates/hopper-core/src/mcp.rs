@@ -334,11 +334,12 @@ fn change_tools() -> Value {
         },
         {
             "name": "undo_history",
-            "description": "Undo a History entry (id from history): all of it, or only the named files. Undoing all of a modpack update or Minecraft change puts the version back too.",
+            "description": "Undo a History entry (id from history): all of it, or only the named files. Undoing all of a modpack update or Minecraft change puts the version back too. The entry stays in history as undone; redo does it again.",
             "inputSchema": { "type": "object", "required": ["instance", "id"], "properties": {
                 "instance": instance_arg(),
                 "id": { "type": "string" },
-                "names": { "type": "array", "items": { "type": "string" }, "description": "Leave out for the whole entry" }
+                "names": { "type": "array", "items": { "type": "string" }, "description": "Leave out for the whole entry" },
+                "redo": { "type": "boolean", "description": "Redo what is undone instead" }
             } }
         },
         {

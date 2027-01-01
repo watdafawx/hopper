@@ -228,6 +228,17 @@ pub struct PackMark {
     /// in the update panel and History.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stayed: Vec<crate::packdiff::Stayed>,
+    /// The History folder (its time) of the update this is an Undo or Redo of:
+    /// it shows in that row ([`crate::undone`]). 0 for a change of its own.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub of: u64,
+    /// With `of`: left by an Undo, not a Redo.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub reversed: bool,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl PackMark {
@@ -318,6 +329,7 @@ pub fn mark_pack(root: &Path, since: u64, m: &PackMark) {
             let _ = fs::write(d.path().join(PACK), &body);
         }
     }
+    crate::undone::keep_pack(root, m);
 }
 
 /// The update `m` was undone whole: its notes of the mods it brought or
@@ -325,9 +337,11 @@ pub fn mark_pack(root: &Path, since: u64, m: &PackMark) {
 /// so without it they would surface as "3 added" of an update that is gone.
 pub(crate) fn forget_notes(root: &Path, m: &PackMark) {
     use crate::actor::Did;
+    // The update's own folders don't name themselves ([`PackMark::of`]).
+    let m = &PackMark { of: 0, ..m.clone() };
     for d in fs::read_dir(root.join(crate::sync::BACKUP_DIR)).into_iter().flatten().flatten() {
         let dir = d.path();
-        if read_pack(&dir).as_ref() != Some(m) {
+        if read_pack(&dir).map(|p| PackMark { of: 0, ..p }).as_ref() != Some(m) {
             continue;
         }
         for r in crate::actor::read_records(&dir).into_iter().filter(|r| matches!(r.did, Did::Added | Did::On | Did::Off)) {
@@ -384,7 +398,7 @@ pub fn update_copy(root: &Path, since: u64, rel: &str) -> Option<PathBuf> {
     sets.into_iter().flat_map(|s| s.files).find(|f| f.restore_to.eq_ignore_ascii_case(rel) && exists(&f.path)).map(|f| f.path)
 }
 
-fn read_pack(dir: &Path) -> Option<PackMark> {
+pub(crate) fn read_pack(dir: &Path) -> Option<PackMark> {
     fs::read(dir.join(PACK)).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
 
@@ -409,6 +423,10 @@ pub struct McMark {
     pub from_loader: String,
     /// It is Undo all putting an earlier change back.
     pub undone: bool,
+    /// The History folder (its time) of the change this is an Undo or Redo
+    /// of, as [`PackMark::of`].
+    #[serde(skip_serializing_if = "is_zero")]
+    pub of: u64,
 }
 
 impl McMark {
@@ -420,7 +438,7 @@ impl McMark {
     /// The mark of Undo all's putting `self` back, which can be undone in
     /// turn.
     pub fn flipped(&self) -> McMark {
-        McMark { to: self.from.clone(), to_loader: self.from_loader.clone(), from: self.to.clone(), from_loader: self.to_loader.clone(), undone: !self.undone }
+        McMark { to: self.from.clone(), to_loader: self.from_loader.clone(), from: self.to.clone(), from_loader: self.to_loader.clone(), undone: !self.undone, of: self.of }
     }
 }
 
@@ -440,9 +458,10 @@ pub fn mark_minecraft(root: &Path, since: u64, m: &McMark) {
             let _ = fs::write(d.path().join(MINECRAFT), &body);
         }
     }
+    crate::undone::keep_minecraft(root, m);
 }
 
-fn read_minecraft(dir: &Path) -> Option<McMark> {
+pub(crate) fn read_minecraft(dir: &Path) -> Option<McMark> {
     let text = fs::read_to_string(dir.join(MINECRAFT)).ok()?;
     let text = text.trim();
     if text.is_empty() {
@@ -968,6 +987,21 @@ pub struct Saved {
     /// The mod's "Only on this PC" mark before this change, when the change
     /// made it or took it off: Undo puts that back too.
     pub mark: Option<crate::actor::MarkWas>,
+    /// Its row in History, once Undo or Redo was pressed on it.
+    pub row: RowState,
+}
+
+/// What Undo and Redo did to a History row ([`crate::undone`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowState {
+    /// The row's id; on an entry an Undo or Redo set aside, the row it is of.
+    pub id: String,
+    /// Undone now: when, and by whom.
+    pub undone: Option<crate::undone::Undone>,
+    /// What the last Undo or Redo set aside: what the next one puts back.
+    pub live: Vec<Saved>,
+    /// Nothing is kept any more to undo or redo it with.
+    pub stuck: bool,
 }
 
 /// Where a mod's file comes from, as History says it: "GitHub", "Maven",
@@ -1037,6 +1071,66 @@ impl Saved {
     /// back" for a removed file that is back.
     pub fn label(&self) -> &'static str {
         if self.put_back && self.change == Change::Added { "Put back" } else { self.change.label() }
+    }
+
+    /// Whether its row has an Undo or Redo.
+    pub fn can_act(&self) -> bool {
+        self.change.undoable() && !self.row.stuck
+    }
+
+    /// The entries Undo (or Redo) of this row puts back: what the last one
+    /// set aside, else itself.
+    pub fn targets(&self) -> &[Saved] {
+        if self.row.live.is_empty() { std::slice::from_ref(self) } else { &self.row.live }
+    }
+
+    /// The entry as Hopper Server sends it and as a row that was undone keeps
+    /// it ([`crate::undone`]).
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "name": self.name, "size": self.size, "restore_to": self.restore_to,
+            "download": self.targets().iter().any(|f| f.download),
+            // Shown as is by the web UI.
+            "change": self.change.label(), "label": self.label(), "title": self.title(), "detail": self.detail(),
+            "project_id": self.src.as_ref().map_or(0, |r| r.project_id),
+            "icon": self.src.as_ref().and_then(|r| r.addon.as_ref()).map(|a| a.icon.clone()).unwrap_or_default(),
+            // The rest of the entry, for Hopper desktop.
+            "src": self.src, "now": self.now, "now_site": self.now_site, "reason": self.reason,
+            // Who did it ("" name: you), and for a record what Undo switches back.
+            "who": self.who, "verb": self.verb(), "batch": self.batch, "via": self.via, "put_back": self.put_back,
+            "record": self.record.as_ref().map(|(d, k)| serde_json::json!({ "did": d, "key": k })),
+            "undo": self.can_act(), "undone": self.row.undone,
+        })
+    }
+
+    /// Reads [`Saved::to_json`] back, without where it is kept.
+    pub fn from_json(f: &serde_json::Value) -> Saved {
+        let s = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
+        let change = Change::from_label(&s(f, "change"));
+        Saved {
+            path: PathBuf::from(s(f, "name")),
+            name: s(f, "name"),
+            size: f["size"].as_u64().unwrap_or(0),
+            restore_to: s(f, "restore_to"),
+            download: f["download"].as_bool().unwrap_or(false),
+            src: serde_json::from_value(f["src"].clone()).ok(),
+            change,
+            now: f["now"].as_str().map(str::to_string),
+            now_site: known_site(f["now_site"].as_str().unwrap_or_default()),
+            reason: s(f, "reason"),
+            who: serde_json::from_value(f["who"].clone()).ok(),
+            batch: s(f, "batch"),
+            via: s(f, "via"),
+            put_back: f["put_back"].as_bool().unwrap_or(false),
+            record: serde_json::from_value(f["record"]["did"].clone()).ok().map(|d| (d, s(&f["record"], "key"))),
+            // The panel undoes its own entries.
+            mark: None,
+            row: RowState {
+                undone: serde_json::from_value(f["undone"].clone()).ok(),
+                stuck: change.undoable() && f["undo"] == false,
+                ..Default::default()
+            },
+        }
     }
 
     /// A mod (its copy, note or record), not a config or another file.
@@ -1413,11 +1507,58 @@ pub struct Set {
     /// The change of the game's Minecraft version it is, when it is one
     /// ([`mark_minecraft`]).
     pub minecraft: Option<McMark>,
+    /// What its last Undo all or Redo all left ([`rows`]).
+    pub live: SetLive,
+}
+
+/// What an Undo all or Redo all of a pack update or Minecraft change left
+/// besides its rows' own entries.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetLive {
+    pub pack: Option<PackMark>,
+    pub minecraft: Option<McMark>,
+    /// Files it set aside that no row lists.
+    pub extra: Vec<Saved>,
+}
+
+/// What pressing Undo all (or Redo all) on a set works on.
+#[derive(Clone, Debug, Default)]
+pub struct Act {
+    pub files: Vec<Saved>,
+    /// The pack's record, or the Minecraft version, goes back with them.
+    pub pack: Option<PackMark>,
+    pub minecraft: Option<McMark>,
 }
 
 impl Set {
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
+    }
+
+    /// Undone whole: when the last of it was, and by whom.
+    pub fn undone(&self) -> Option<&crate::undone::Undone> {
+        let mut acts = self.files.iter().filter(|f| f.change.undoable()).peekable();
+        acts.peek()?;
+        acts.map(|f| f.row.undone.as_ref()).collect::<Option<Vec<_>>>()?.into_iter().max_by_key(|u| u.at)
+    }
+
+    /// What Undo all (`redo`: Redo all) works on: the entries not that way
+    /// already, and the pack's record or the Minecraft version when it isn't.
+    pub fn act(&self, redo: bool) -> Act {
+        let mut files: Vec<Saved> = self.files.iter().filter(|f| f.can_act() && f.row.undone.is_some() == redo).cloned().collect();
+        let of = self.files.first().and_then(|f| crate::undone::stamp_of(&f.path)).unwrap_or(0);
+        let pack = match &self.live.pack {
+            Some(m) => (m.reversed == redo).then(|| m.clone()),
+            None => self.pack.clone().filter(|_| !redo).map(|m| PackMark { of: if m.of == 0 { of } else { m.of }, ..m }),
+        };
+        let minecraft = match (&self.live.minecraft, &self.minecraft) {
+            (Some(m), Some(was)) => ((m.undone != was.undone) == redo).then(|| m.clone()),
+            (_, was) => was.clone().filter(|_| !redo).map(|m| McMark { of: if m.of == 0 { of } else { m.of }, ..m }),
+        };
+        if (self.live.pack.is_some() && pack.is_some()) || (self.live.minecraft.is_some() && minecraft.is_some()) {
+            files.extend(self.live.extra.iter().cloned());
+        }
+        Act { files, pack, minecraft }
     }
 
     /// The one person behind every entry, when there is one.
@@ -1552,9 +1693,11 @@ impl Set {
     }
 
     /// The label of the button that undoes the whole set: "Back to 1.21.1"
-    /// for a Minecraft change it puts back with its mods, else "Undo all".
+    /// for a Minecraft change it puts back with its mods, else "Undo all";
+    /// once it is undone, "Redo all".
     pub fn undo_all_label(&self) -> String {
         match &self.minecraft {
+            _ if self.undone().is_some() => "Redo all".into(),
             Some(m) if m.can_put_back() => format!("Back to {}", m.from),
             _ => "Undo all".into(),
         }
@@ -1564,6 +1707,9 @@ impl Set {
     /// all: a Minecraft change's version, loader and mods.
     pub fn undo_all_hint(&self) -> Option<String> {
         let m = self.minecraft.as_ref()?;
+        if self.undone().is_some() {
+            return m.can_put_back().then(|| format!("Changes Minecraft to {} again, and the mods with it", m.to));
+        }
         Some(if m.can_put_back() {
             // Vanilla has no loader to name.
             let vanilla = m.from_loader.is_empty() || m.from_loader.starts_with("vanilla");
@@ -1592,20 +1738,8 @@ impl Set {
             // from before "mc" sent it; "mc" is the whole change.
             "minecraft": self.minecraft.as_ref().map(|m| m.to.clone()).unwrap_or_default(), "mc": self.minecraft,
             "undo_all": self.undo_all_label(), "undo_hint": self.undo_all_hint(),
-            "files": self.files.iter().map(|f| serde_json::json!({
-                "name": f.name, "size": f.size, "restore_to": f.restore_to, "download": f.download,
-                // Shown as is by the web UI.
-                "change": f.change.label(), "label": f.label(), "title": f.title(), "detail": f.detail(),
-                "project_id": f.src.as_ref().map_or(0, |r| r.project_id),
-                "icon": f.src.as_ref().and_then(|r| r.addon.as_ref()).map(|a| a.icon.clone()).unwrap_or_default(),
-                // The rest of the entry, for Hopper desktop.
-                "src": f.src, "now": f.now, "now_site": f.now_site, "reason": f.reason,
-                // Who did it ("" name: you), and for a record what Undo switches back.
-                "who": f.who, "verb": f.verb(), "batch": f.batch, "via": f.via, "put_back": f.put_back,
-                "record": f.record.as_ref().map(|(d, k)| serde_json::json!({ "did": d, "key": k })),
-                "undo": f.change.undoable(),
-            })).collect::<Vec<_>>(),
-            "head": self.headline(), "summary": self.summary(),
+            "files": self.files.iter().map(Saved::to_json).collect::<Vec<_>>(),
+            "head": self.headline(), "summary": self.summary(), "undone": self.undone(),
             // A pack update's mods first and its configs apart, with what it
             // did to how many mods, as desktop shows it.
             "parts": self.pack.as_ref().map(|_| {
@@ -1621,29 +1755,7 @@ impl Set {
     pub fn from_json(v: &serde_json::Value) -> Option<Set> {
         let when = v["when"].as_i64()?;
         let s = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_string();
-        let files = v["files"]
-            .as_array()?
-            .iter()
-            .map(|f| Saved {
-                path: PathBuf::from(s(f, "name")),
-                name: s(f, "name"),
-                size: f["size"].as_u64().unwrap_or(0),
-                restore_to: s(f, "restore_to"),
-                download: f["download"].as_bool().unwrap_or(false),
-                src: serde_json::from_value(f["src"].clone()).ok(),
-                change: Change::from_label(&s(f, "change")),
-                now: f["now"].as_str().map(str::to_string),
-                now_site: known_site(f["now_site"].as_str().unwrap_or_default()),
-                reason: s(f, "reason"),
-                who: serde_json::from_value(f["who"].clone()).ok(),
-                batch: s(f, "batch"),
-                via: s(f, "via"),
-                put_back: f["put_back"].as_bool().unwrap_or(false),
-                record: serde_json::from_value(f["record"]["did"].clone()).ok().map(|d| (d, s(&f["record"], "key"))),
-                // The panel undoes its own entries.
-                mark: None,
-            })
-            .collect();
+        let files = v["files"].as_array()?.iter().map(Saved::from_json).collect();
         // Sets are told apart by their time; there is no folder here.
         let pack = serde_json::from_value(v["pack"].clone()).ok();
         // A panel from before "mc" sent only the version it moved to.
@@ -1651,7 +1763,7 @@ impl Set {
             .ok()
             .or_else(|| Some(McMark { to: s(v, "minecraft"), ..Default::default() }))
             .filter(|m| !m.to.is_empty());
-        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack, minecraft })
+        Some(Set { dir: PathBuf::from(when.to_string()), when, files, pack, minecraft, live: Default::default() })
     }
 }
 
@@ -1698,7 +1810,7 @@ pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
             .any(|f| {
                 let name = f.file_name();
                 let name = name.to_string_lossy();
-                !is_bookkeeping(&name) && !is_cf_copy(&e.path(), &name)
+                !is_bookkeeping(&name) && name != crate::undone::FILE && !is_cf_copy(&e.path(), &name)
             });
         if !has_file {
             continue;
@@ -1714,8 +1826,13 @@ pub fn count_since(root: &Path, since: i64) -> (usize, i64) {
     let mut last: Option<PackMark> = None;
     for (_, dir) in &fresh {
         let pack = read_pack(dir);
-        let mut batches: Vec<String> = crate::actor::read_tags(dir).into_values().map(|t| t.batch).collect();
-        batches.extend(crate::actor::read_records(dir).into_iter().map(|r| r.batch));
+        // An Undo or Redo changed a row that was there already.
+        let mut entries: Vec<(String, String)> = crate::actor::read_tags(dir).into_values().map(|t| (t.batch, t.row)).collect();
+        entries.extend(crate::actor::read_records(dir).into_iter().map(|r| (r.batch, r.row)));
+        if pack.as_ref().is_some_and(|m| m.of != 0) || (!entries.is_empty() && entries.iter().all(|(_, row)| !row.is_empty())) {
+            continue;
+        }
+        let mut batches: Vec<String> = entries.into_iter().map(|(b, _)| b).collect();
         batches.retain(|b| !b.is_empty());
         let known = batches.iter().any(|b| seen.contains(b)) || (pack.is_some() && pack == last);
         seen.extend(batches);
@@ -1765,6 +1882,7 @@ pub fn list(root: &Path) -> Vec<Set> {
                     f.batch = t.batch.clone();
                     f.put_back = t.undo;
                     f.mark = t.mark.clone();
+                    f.row.id = t.row.clone();
                 }
                 let fixed = verdicts.contains_key(&f.name);
                 judge(root, inst.as_ref(), &verdicts, f);
@@ -1779,7 +1897,7 @@ pub fn list(root: &Path) -> Vec<Set> {
                 }
             }
             files.sort_by_key(|f| f.name.to_lowercase());
-            (!files.is_empty()).then_some(Set { dir, when, files, pack, minecraft })
+            (!files.is_empty()).then_some(Set { dir, when, files, pack, minecraft, live: Default::default() })
         })
         .into_iter()
         .flatten()
@@ -1792,6 +1910,17 @@ pub fn list(root: &Path) -> Vec<Set> {
 /// has, plus mods added, turned on or off (records, nothing set aside),
 /// with one set per sync or bulk action however many seconds it took.
 pub fn history(root: &Path) -> Vec<Set> {
+    gather(root, false)
+}
+
+/// [`history`] as the History lists show it: an entry Undo was pressed on
+/// stays where it was, marked undone, and what the Undo (or a Redo) set aside
+/// isn't a row of its own ([`crate::undone`]).
+pub fn rows(root: &Path) -> Vec<Set> {
+    gather(root, true)
+}
+
+fn gather(root: &Path, in_place: bool) -> Vec<Set> {
     let mut sets = list(root);
     let base = root.join(crate::sync::BACKUP_DIR);
     let folders: Vec<(i64, PathBuf)> = fs::read_dir(&base)
@@ -1826,17 +1955,24 @@ pub fn history(root: &Path) -> Vec<Set> {
                 let shown: Vec<String> = s.files.iter().map(|f| f.name.trim_end_matches(".disabled").to_lowercase()).collect();
                 let set_aside: Vec<u64> = s.files.iter().filter_map(|f| f.src.as_ref().map(|r| r.project_id)).filter(|&p| p != 0).collect();
                 let swapped_in = |f: &Saved| f.change == Change::Added && f.src.as_ref().is_some_and(|r| set_aside.contains(&r.project_id));
-                s.files.extend(files.into_iter().filter(|f| !shown.contains(&f.name.to_lowercase()) && !swapped_in(f)));
+                // What an Undo noted belongs to its row, whatever else is here.
+                let of_row = |f: &Saved| in_place && !f.row.id.is_empty();
+                s.files.extend(files.into_iter().filter(|f| of_row(f) || (!shown.contains(&f.name.to_lowercase()) && !swapped_in(f))));
             }
             None => {
                 let pack = read_pack(&dir);
                 let minecraft = read_minecraft(&dir);
                 at.insert(dir.clone(), sets.len());
-                sets.push(Set { dir, when, files, pack, minecraft })
+                sets.push(Set { dir, when, files, pack, minecraft, live: Default::default() })
             }
         }
     }
+    let left = if in_place { crate::undone::fold(&folders, &mut sets) } else { Default::default() };
+    // Newest first before they are joined too: the first folder of a batch
+    // names its row, which must stay the same one.
+    sets.sort_by_key(|s| std::cmp::Reverse(s.when));
     let mut sets = group_packs(group_batches(sets));
+    crate::undone::attach(left, &mut sets);
     // One swap is one entry here too: the old file and the note of the new
     // one can sit in folders a second apart, joined only now. Undoing both
     // would put the old file back and then take it out as "added".
@@ -1931,6 +2067,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
             put_back: false,
             record: Some((r.did, r.key.clone())),
             mark: None,
+            row: RowState { id: r.row.clone(), ..Default::default() },
         };
     }
     let file = a.file_name.trim_end_matches(".disabled").to_string();
@@ -1977,6 +2114,7 @@ fn record_entry(dir: &Path, r: &crate::actor::Record) -> Saved {
         put_back: r.back,
         record: Some((r.did, r.key.clone())),
         mark: r.mark.clone(),
+        row: RowState { id: r.row.clone(), ..Default::default() },
     }
 }
 
@@ -2012,12 +2150,12 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
                     at.insert(f.batch.clone(), out.len());
                     // Its own key: the folder it started in, and the batch.
                     let dir = PathBuf::from(format!("{}#{}", s.dir.display(), f.batch));
-                    out.push(Set { dir, when: s.when, files: vec![f], pack: pack.clone(), minecraft: minecraft.clone() });
+                    out.push(Set { dir, when: s.when, files: vec![f], pack: pack.clone(), minecraft: minecraft.clone(), live: Default::default() });
                 }
             }
         }
         if !plain.is_empty() {
-            out.push(Set { dir: s.dir, when: s.when, files: plain, pack, minecraft });
+            out.push(Set { dir: s.dir, when: s.when, files: plain, pack, minecraft, live: Default::default() });
         }
     }
     for s in &mut out {
@@ -2047,7 +2185,7 @@ fn walk(
     for e in fs::read_dir(dir).into_iter().flatten().flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if is_bookkeeping(&name) || name == crate::actor::RECORDS_FILE || (dir == base && is_cf_copy(dir, &name)) {
+        if is_bookkeeping(&name) || name == crate::actor::RECORDS_FILE || name == crate::undone::FILE || (dir == base && is_cf_copy(dir, &name)) {
             continue;
         }
         if is_dir_entry(&e) {
@@ -2099,6 +2237,7 @@ fn walk(
             put_back: false,
             record: None,
             mark: None,
+            row: RowState::default(),
         });
     }
 }
@@ -2448,7 +2587,7 @@ mod tests {
             fs::write(d.join("mods").join(format!("m{k}.jar")), format!("jar {k}")).unwrap();
             if k % 4 == 0 {
                 let a = crate::instances::Addon { project_id: 7, file_name: format!("r{k}.jar"), enabled: true, ..Default::default() };
-                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
+                let r = crate::actor::Record { did: crate::actor::Did::Added, key: format!("k{k}"), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false, row: String::new() };
                 fs::write(d.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
             }
         }
@@ -2456,7 +2595,7 @@ mod tests {
         let only = base.join("5000");
         fs::create_dir_all(&only).unwrap();
         let a = crate::instances::Addon { project_id: 8, file_name: "only.jar".into(), enabled: true, ..Default::default() };
-        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
+        let r = crate::actor::Record { did: crate::actor::Did::Off, key: "only".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false, row: String::new() };
         fs::write(only.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         fs::create_dir_all(base.join("6000")).unwrap();
 
@@ -2943,6 +3082,7 @@ mod tests {
             put_back: false,
             record: None,
             mark: None,
+            row: RowState::default(),
         }
     }
 
@@ -3064,7 +3204,7 @@ mod tests {
         fs::write(before.join("other-2.0.jar"), b"jar").unwrap();
         note_swap(&root, &github_addon(old_name), &github_addon(new_name));
         assert_eq!(read_verdicts(&dir)[old_name].change, "Rolled back");
-        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), undone: false };
+        let mark = McMark { to: "1.21.4".into(), to_loader: "neoforge-21.4.90".into(), from: "1.21.1".into(), from_loader: "neoforge-21.1.200".into(), ..Default::default() };
         mark_minecraft(&root, stamp as u64, &mark);
         let sets = list(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
@@ -3113,7 +3253,7 @@ mod tests {
         let old = github_addon(old_name);
         note_ids(&dir.join(old_name), &cand_of(&old), true);
         let a = crate::instances::Addon { file_name: new_name.into(), ..old.clone() };
-        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false };
+        let r = crate::actor::Record { did: crate::actor::Did::Added, key: "p".into(), addon: a, who: Default::default(), batch: String::new(), via: String::new(), note: String::new(), put: false, mark: None, back: false, row: String::new() };
         fs::write(dir.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![r]).unwrap()).unwrap();
         let sets = history(&root);
         let set = sets.iter().find(|s| s.dir == dir).unwrap();
@@ -3187,6 +3327,7 @@ mod tests {
             put: false,
             mark: None,
             back: false,
+            row: String::new(),
         };
         // The same mod's new file, and a mod the pack really added.
         fs::write(b.join(crate::actor::RECORDS_FILE), serde_json::to_vec(&vec![record(new_name, old.project_id), record("brand-new-1.0.jar", 77)]).unwrap()).unwrap();
@@ -3503,9 +3644,11 @@ mod tests {
                 put_back: false,
                 record: None,
                 mark: None,
+                row: RowState::default(),
             }],
             pack: None,
             minecraft: None,
+            live: SetLive::default(),
         };
         let back = Set::from_json(&set.to_json()).unwrap();
         assert_eq!(back.when, set.when);

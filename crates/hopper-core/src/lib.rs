@@ -172,6 +172,7 @@ pub mod tls;
 #[cfg(feature = "translate")]
 pub mod translate;
 pub mod undo;
+pub mod undone;
 pub mod update_list;
 pub mod updmirror;
 pub mod version_list;

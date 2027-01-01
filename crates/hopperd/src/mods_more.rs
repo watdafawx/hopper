@@ -234,9 +234,12 @@ async fn config_reset(State(app): State<Arc<App>>, headers: HeaderMap, method: M
 
 // ---- .hopper-backups ----------------------------------------------------------------
 
-async fn backup_list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+/// `rows=1`: undone entries stay in their place, as rows with Redo. A Hopper
+/// from before that doesn't ask, and gets an Undo as an entry of its own.
+async fn backup_list(State(app): State<Arc<App>>, headers: HeaderMap, method: Method, Path(id): Path<String>, Query(q): Query<HashMap<String, String>>) -> ApiResult<Json<Value>> {
     let e = entry(&app, &headers, &method, &id)?;
     let named = crate::mods_api::names_people(&app);
+    let in_place = q.get("rows").is_some_and(|v| v == "1");
     let (mut sets, usage, copies) = blocking(move || {
         // The entries are read every time. The sizes next to them (what the
         // folder holds, what Clean up would free, the full jar copies) take
@@ -254,7 +257,7 @@ async fn backup_list(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
                 let copies = s.spawn(|| backups::copies_size(root));
                 (usage, copies)
             });
-            let sets = backups::history(root);
+            let sets = if in_place { backups::rows(root) } else { backups::history(root) };
             let gone = "a History listing panicked";
             let (u, would, copies) = match (kept, sizes) {
                 (Some(k), _) => (k.usage, k.would, k.copies),
@@ -277,7 +280,7 @@ async fn backup_list(State(app): State<Arc<App>>, headers: HeaderMap, method: Me
     // looking. A change nobody was noted on (made before people were added,
     // or by a part of the panel that doesn't note it yet) says the panel.
     if named {
-        for w in sets.iter_mut().flat_map(|s| s.files.iter_mut()).filter_map(|f| f.who.as_mut()).filter(|w| w.is_you()) {
+        for w in sets.iter_mut().flat_map(|s| s.files.iter_mut()).flat_map(|f| f.who.as_mut().into_iter().chain(f.row.undone.as_mut().map(|u| &mut u.by))).filter(|w| w.is_you()) {
             *w = hopper_core::actor::Who::panel("Hopper Server");
         }
     }
@@ -460,6 +463,10 @@ struct UndoBody {
     /// Several files of the entry (a pack update's configs).
     #[serde(default)]
     names: Vec<String>,
+    /// Redo what is undone (true), or undo; not said by an older Hopper
+    /// ([`entries`]).
+    #[serde(default)]
+    redo: Option<bool>,
 }
 
 /// Undo from History, as desktop's: a mod downloads again from its site
@@ -473,24 +480,25 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
     let whole = b.name.is_none() && b.names.is_empty();
     // Undo all on a Minecraft change installs the old version first: the
     // server has to be stopped for that.
-    if whole && running && backups::history(&e.root).iter().any(|s| s.when == b.when && s.minecraft.as_ref().is_some_and(|m| m.can_put_back())) {
+    if whole && running && entries(&e.root, b.when, b.redo).iter().any(|s| act_of(s, b.redo).minecraft.is_some_and(|m| m.can_put_back())) {
         return Err(bad(format!("Stop {} first: this also puts its Minecraft version back.", e.name)));
     }
     let a = app.clone();
     let by = crate::mods_api::changer(&app, &headers, &method);
     let (done, gone, errors, pack, minecraft, already) = blocking(move || {
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
+        let sets = entries(&e.root, b.when, b.redo);
         anyhow::ensure!(!sets.is_empty(), "That History entry is gone.");
+        let all = act_of(&sets[0], b.redo);
         // The whole entry of a pack update (no names): its pack record goes
         // back with it, once all of it came back.
-        let whole_pack = if whole { sets[0].pack.clone() } else { None };
+        let whole_pack = all.pack.clone().filter(|_| whole);
         // The whole entry of a Minecraft change: the server goes back to
         // the version and loader it was on first, which the mods are for.
         // When that fails, the mods stay as they are, made for the version
         // the server still runs.
         let mut minecraft = None;
-        if let Some(m) = sets[0].minecraft.clone().filter(|_| whole) {
+        if let Some(m) = all.minecraft.clone().filter(|_| whole) {
             let job = a.jobs.start(format!("Putting {} back on Minecraft {}", e.name, m.from));
             let r = hopper_core::hosting::settings_api::put_minecraft_back(&e.root, &m, &job);
             job.finish(&r);
@@ -504,9 +512,9 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         // A name picks that entry out of whichever set has it; no name is
         // the whole (first) set.
         let files: Vec<_> = match &b.name {
-            Some(n) => sets.iter().flat_map(|s| &s.files).filter(|f| f.name == *n).take(1).cloned().collect(),
-            None if !b.names.is_empty() => sets[0].files.iter().filter(|f| b.names.contains(&f.name)).cloned().collect(),
-            None => sets[0].files.clone(),
+            Some(n) => sets.iter().flat_map(|s| act_of(s, b.redo).files).filter(|f| f.name == *n).take(1).collect(),
+            None if !b.names.is_empty() => all.files.iter().filter(|f| b.names.contains(&f.name)).cloned().collect(),
+            None => all.files,
         };
         anyhow::ensure!(!files.is_empty(), "Nothing to undo.");
         // Read after the version went back: it changes hopper.json too.
@@ -526,9 +534,6 @@ async fn history_undo(State(app): State<Arc<App>>, headers: HeaderMap, method: M
         for f in &files {
             match hopper_core::undo::undo(&mut inst, f) {
                 Ok(p) => {
-                    if minecraft.is_some() {
-                        hopper_core::actor::note_switched_back(&inst, f);
-                    }
                     done.push(p.file_name().unwrap_or_default().to_string_lossy().into_owned())
                 }
                 // The same file was put there again since: nothing to do.
@@ -582,6 +587,21 @@ struct PutBackBody {
     when: i64,
     name: String,
     file_id: u64,
+    #[serde(default)]
+    redo: Option<bool>,
+}
+
+/// The History entries of `when`, as whoever asks was shown them: with `redo`
+/// said, each in its place ([`backups::rows`]); without, an older Hopper's
+/// list, where an Undo is an entry of its own.
+fn entries(root: &std::path::Path, when: i64, redo: Option<bool>) -> Vec<backups::Set> {
+    let all = if redo.is_some() { backups::rows(root) } else { backups::history(root) };
+    all.into_iter().filter(|s| s.when == when).collect()
+}
+
+/// What Undo all (or Redo all) of `s` works on.
+fn act_of(s: &backups::Set, redo: Option<bool>) -> backups::Act {
+    s.act(redo.unwrap_or(false))
 }
 
 /// Puts another version back for a History entry whose own version is gone
@@ -594,9 +614,9 @@ async fn history_put_back(State(app): State<Arc<App>>, headers: HeaderMap, metho
     let put = blocking(move || {
         let _by = hopper_core::actor::batch(&e.root, by);
         // As Undo finds it: a pack update's files sit in several folders.
-        let sets: Vec<_> = backups::history(&e.root).into_iter().filter(|s| s.when == b.when).collect();
+        let sets = entries(&e.root, b.when, b.redo);
         let f = sets.iter().flat_map(|s| &s.files).find(|f| f.name == b.name).ok_or_else(|| anyhow::anyhow!("That History entry is gone."))?;
-        let r = f.src.as_ref().ok_or_else(|| anyhow::anyhow!("{}: History doesn't know where it came from", f.name))?;
+        let r = f.targets().first().and_then(|t| t.src.as_ref()).ok_or_else(|| anyhow::anyhow!("{}: History doesn't know where it came from", f.name))?;
         let mut inst = crate::mods_api::instance_of(&e)?;
         let file = hopper_core::undo::choices(&inst, r)?.into_iter().find(|c| c.id == b.file_id).ok_or_else(|| anyhow::anyhow!("That version isn't offered any more."))?;
         hopper_core::undo::put_back_as(&mut inst, f, &file, None)?;
@@ -666,6 +686,53 @@ async fn backup_delete(State(app): State<Arc<App>>, headers: HeaderMap, method: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Undo, Undo and Redo through the panel: each row stays where it was. A
+    /// Hopper from before that gets the list it knows.
+    #[tokio::test]
+    async fn undos_in_a_row_stay_in_their_rows() {
+        use crate::cross_origin_tests::{OWN, body, call, cookie_login, panel_with};
+        let t = panel_with(crate::TlsInfo { fingerprint: "AA:BB".into(), ca_pem: String::new() });
+        let root = t.app.servers.get(&t.server).unwrap().root.clone();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        for (when, name) in [(1000, "a"), (2000, "b"), (3000, "c")] {
+            let dir = root.join(".hopper-backups").join(when.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            let kept = dir.join(format!("{name}.toml"));
+            std::fs::write(&kept, "old").unwrap();
+            hopper_core::backups::record(&dir, &kept, &format!("config/{name}.toml"));
+            std::fs::write(root.join(format!("config/{name}.toml")), "new").unwrap();
+        }
+        let cookie = cookie_login(&t).await;
+        let at = format!("/api/v1/servers/{}/mod-backups", t.server);
+        let list = async |q: &str| {
+            let (s, _, b) = call("GET", format!("{at}{q}")).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).send(&t).await;
+            assert!(s.is_success(), "{s}");
+            let rows: Vec<(i64, bool)> = body(&b)["sets"].as_array().unwrap().iter().map(|s| (s["when"].as_i64().unwrap(), !s["undone"].is_null())).collect();
+            rows
+        };
+        let press = async |when: i64, redo: bool| {
+            let (s, _, b) = call("POST", format!("{at}/undo")).origin(OWN).h("cookie", format!("hopperd_session={cookie}")).h("x-hopperd", "1").json(json!({ "when": when, "redo": redo })).send(&t).await;
+            (s, body(&b))
+        };
+        let text = |n: &str| std::fs::read_to_string(root.join(format!("config/{n}.toml"))).unwrap();
+        assert_eq!(list("?rows=1").await, [(3000, false), (2000, false), (1000, false)]);
+        for when in [3000, 2000] {
+            let (s, b) = press(when, false).await;
+            assert!(s.is_success(), "{s} {b}");
+            assert_eq!(b["errors"], json!([]), "{b}");
+        }
+        assert_eq!(list("?rows=1").await, [(3000, true), (2000, true), (1000, false)]);
+        assert_eq!((text("a"), text("b"), text("c")), ("new".into(), "old".into(), "old".into()));
+        // A second Undo of one that is undone must not redo it.
+        assert!(!press(3000, false).await.0.is_success());
+        assert_eq!(text("c"), "old");
+        assert!(press(3000, true).await.0.is_success());
+        assert_eq!(list("?rows=1").await, [(3000, false), (2000, true), (1000, false)]);
+        assert_eq!(text("c"), "new");
+        let old = list("").await;
+        assert!(old.contains(&(1000, false)) && !old.iter().any(|(when, _)| *when == 2000), "{old:?}");
+    }
 
     #[test]
     fn history_icons_never_leave_as_file_paths() {

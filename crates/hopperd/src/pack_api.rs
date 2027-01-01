@@ -849,8 +849,9 @@ fn put_back_files(inst: &mut Instance, stamp: &str, files: &[PutBackFile]) -> an
             put_back: false,
             record: None,
             mark: None,
+            row: Default::default(),
         };
-        match hopper_core::undo::undo(inst, &saved) {
+        match hopper_core::undo::undo_apart(inst, &saved) {
             Ok(_) => out.restored.push(rel),
             Err(err) => out.failed.push(json!({ "rel": rel, "error": format!("{err:#}") })),
         }

@@ -1201,7 +1201,7 @@ impl SyncPanel {
                                 .child(r.what),
                         )
                         .child(widgets::caption(r.names, cx).flex_1().min_w_0().truncate())
-                        .child(widgets::caption(hopper::time::relative(&r.time), cx).flex_none())
+                        .child(widgets::caption(r.undone.unwrap_or_else(|| hopper::time::relative(&r.time)), cx).flex_none())
                         .child(
                             Button::new(("match-undo", i))
                                 .xsmall()

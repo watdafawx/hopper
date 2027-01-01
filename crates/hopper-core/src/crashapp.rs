@@ -371,7 +371,7 @@ pub fn undo_changes(inst: &mut crate::instances::Instance, entries: &[ChangeEntr
             }),
             ChangeKind::Removed => e.backup.as_ref().ok_or_else(no_copy).and_then(|kept| {
                 let f = sets.iter().flat_map(|s| &s.files).find(|f| &f.path == kept).ok_or_else(|| anyhow::anyhow!("The older copy isn't in History any more."))?;
-                crate::undo::undo(inst, f)?;
+                crate::undo::undo_apart(inst, f)?;
                 dirty = true;
                 Ok(())
             }),
