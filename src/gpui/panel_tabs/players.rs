@@ -532,14 +532,11 @@ impl Render for PlayersTab {
                 .pb_4()
                 .gap_5()
                 .children(err.map(|e| div().text_sm().text_color(theme.danger).child(e)))
+                // First: adding someone is what this tab is most opened for.
+                .child(section(IconName::UserPlus, "Add a player", None, vec![add_row.into_any_element()], ""))
                 .child(section(IconName::Users, "Online now", Some(online_note), online, online_empty))
                 .child(section(IconName::Crown, "Operators", None, ops, "None."))
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .child(section(IconName::ShieldCheck, "Whitelist", Some(wl_note), whitelist, wl_empty))
-                        .child(add_row),
-                )
+                .child(section(IconName::ShieldCheck, "Whitelist", Some(wl_note), whitelist, wl_empty))
                 .child(section(IconName::Ban, "Banned", None, banned, "Nobody.")),
         )
         .into_any_element()

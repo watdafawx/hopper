@@ -162,6 +162,8 @@ struct RowParts {
 
 /// The chip on a backup Hopper made itself, as on Hopper Server.
 const AUTO: &str = "auto";
+/// Under the header while the server runs.
+pub(crate) const RESTORE_WAITS: &str = "Stop the server to restore a backup.";
 
 fn automatic(kind: &str) -> bool {
     !kind.is_empty() && kind != "manual"
@@ -1252,7 +1254,9 @@ impl BackupsTab {
                 let mut info = Vec::new();
                 if let Some(d) = self.data.ready() {
                     info.push(format!("{} backup{}", d.backups.len(), if d.backups.len() == 1 { "" } else { "s" }));
-                    info.push(bytes(d.total));
+                    // Backups share unchanged files, so this is less than
+                    // the rows' sizes added up.
+                    info.push(format!("{} on disk", bytes(d.total)));
                     if d.free > 0 {
                         info.push(format!("{} free on the drive", bytes(d.free)));
                     }
@@ -1264,6 +1268,10 @@ impl BackupsTab {
                     .text_color(theme.muted_foreground)
                     .when_some(self.busy.clone(), |r, b| r.child(Spinner::new().xsmall()).child(b))
                     .when(self.busy.is_none(), |r| r.child(info.join(" · ")))
+            })
+            // The greyed Restore buttons, explained without a hover.
+            .when(self.running && self.data.ready().is_some_and(|d| !d.backups.is_empty()), |c| {
+                c.child(div().text_sm().text_color(crate::theme::ink(theme.warning)).child(RESTORE_WAITS))
             })
             .when_some(self.status.clone(), |c, st| c.child(div().text_sm().text_color(theme.success).child(st)))
             .when_some(self.error.clone(), |c, e| c.child(div().text_sm().text_color(theme.danger).child(e)))
@@ -1411,7 +1419,18 @@ impl BackupsTab {
                                 )
                             }),
                     )
-                    .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(second.join(" · "))),
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            // Why it warned, on the row itself: the chip's
+                            // tooltip alone went unseen.
+                            .children(hopper::hosting::backup::warning_line(&b.warnings).map(|w| {
+                                div().min_w_0().truncate().text_color(crate::theme::ink(theme.warning)).child(w)
+                            }))
+                            .child(div().min_w_0().truncate().child(second.join(" · "))),
+                    ),
             )
             .children(copies)
             .when(fit.size_beside, |r| r.child(div().flex_none().text_sm().whitespace_nowrap().text_color(theme.muted_foreground).child(size)))
