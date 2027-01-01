@@ -790,13 +790,12 @@ impl ServerControl {
         .detach();
     }
 
-    /// Restart and Stop, or Start, for a server's header: the main one last,
-    /// at the header's far right, as an instance has Play. None when Hopper
-    /// can't control the server (its Console tab offers the setup).
-    pub fn controls(&self, how: Buttons, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.configured(cx) {
-            return None;
-        }
+    /// Kill, Restart and Start or Stop, for a server's header: always all
+    /// three, the main one last at the far right, as an instance has Play. One
+    /// that can't act now is off and says why ([`server_state::Power`]). A
+    /// start or stop under way, or what's wrong with the panel, goes before
+    /// them.
+    pub fn controls(&self, how: Buttons, cx: &mut Context<Self>) -> AnyElement {
         let Buttons { small, icons, start } = how;
         let size = move |b: Button| if small { b.small() } else { b };
         let pname = self.panel_name(cx);
@@ -811,10 +810,23 @@ impl ServerControl {
                 .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
                 .into_any_element()
         };
+        let mut cant: Option<String> = None;
+        // Before the buttons. `shrinks`: it gives way in a narrow header.
+        let mut lead: Option<AnyElement> = None;
+        let mut shrinks = false;
         match (&self.listed, &self.id) {
-            (None, _) => return Some(note(format!("Asking {pname}…"))),
-            (Some(Err(e)), _) => return Some(self.unreachable(e, small, icons, cx)),
+            _ if !self.configured(cx) => cant = Some("Set up a server panel in Settings → Servers first".into()),
+            (None, _) => {
+                cant = Some(format!("Asking {pname}…"));
+                lead = Some(note(format!("Asking {pname}…")));
+                shrinks = true;
+            }
+            (Some(Err(e)), _) => {
+                cant = Some(format!("Can't reach {pname}"));
+                lead = Some(self.unreachable(e, small, icons, cx));
+            }
             (Some(Ok(_)), None) => {
+                cant = Some(format!("{pname} doesn't have this server"));
                 // The panel has no server with this folder, port or name:
                 // the way out is its settings (which panel, which address).
                 let tip: SharedString = format!("{pname} has no server with this folder, port or name. Check which panel this server uses.").into();
@@ -828,111 +840,105 @@ impl ServerControl {
                         .tooltip(tip)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
                 );
-                if icons {
-                    return Some(button.into_any_element());
-                }
-                return Some(
+                lead = Some(if icons {
+                    button.into_any_element()
+                } else {
+                    shrinks = true;
                     h_flex()
                         .min_w_0()
                         .gap_2()
                         .child(note(format!("{pname} doesn't have this server")))
                         .child(button)
-                        .into_any_element(),
-                );
+                        .into_any_element()
+                });
             }
-            _ => {}
-        }
-        // Listed once, but the polls fail now: the panel went away.
-        if let Some(Err(e)) = &self.stats {
-            return Some(self.unreachable(e, small, icons, cx));
+            // Listed once, but the polls fail now: the panel went away.
+            _ => {
+                if let Some(Err(e)) = &self.stats {
+                    cant = Some(format!("Can't reach {pname}"));
+                    lead = Some(self.unreachable(e, small, icons, cx));
+                }
+            }
         }
         let stats = self.stats.as_ref().and_then(|s| s.as_ref().ok());
-        let busy = self.busy(cx).is_some();
-        let running = stats.is_some_and(|s| s.running);
-        if let Some(p) = stats.and_then(|s| s.progress.clone()) {
-            return Some(self.progress_controls(&p, small, icons, cx));
+        let progress = stats.and_then(|s| s.progress.as_ref()).filter(|_| cant.is_none());
+        let busy = self.busy(cx);
+        let mut power = server_state::Power::of(stats, busy, cant);
+        // The slot still says what the server last was.
+        power.stops |= stats.is_none() && self.root.as_ref().is_some_and(|r| server_state::was_up(r, cx));
+        if let Some(p) = progress {
+            // A width of its own, so nothing jumps as the words change.
+            let w = match (icons, small) {
+                (true, _) => 9.,
+                (false, true) => 12.,
+                (false, false) => 16.,
+            };
+            lead = Some(h_flex().w(rems(w)).flex_none().child(crate::server_progress::block("srv-progress", p, small, cx)).into_any_element());
         }
-        let success = cx.theme().success;
-        let blocked = stats.and_then(|s| s.start_blocked.clone());
-        let row = h_flex()
-            .flex_none()
+
+        let kill_tip = "End Java now. Changes since the last save are lost.";
+        let button = |id: &'static str, icon: IconName, action: PanelAction, off: &Option<String>, cx: &mut Context<Self>| {
+            let danger = action == PanelAction::Kill && off.is_none();
+            let tip: Option<SharedString> = match off {
+                Some(why) => Some(format!("{}: {why}", action.label()).into()),
+                None if action == PanelAction::Kill => Some(kill_tip.into()),
+                None => icons.then(|| action.label().into()),
+            };
+            size(Button::new(id))
+                .outline()
+                .icon(icon)
+                .when(!icons, |b| b.label(action.label()))
+                .when(danger, |b| b.text_color(cx.theme().danger))
+                .when_some(tip, |b, t| b.tooltip(t))
+                .disabled(off.is_some())
+                .on_click(cx.listener(move |this, _, window, cx| this.request(action, window, cx)))
+        };
+        let kill = button("panel-kill", IconName::Skull, PanelAction::Kill, &power.kill, cx);
+        let restart = button("panel-restart", IconName::RotateCcw, PanelAction::Restart, &power.restart, cx);
+        // Start and Stop share one slot of a set width, so nothing moves as
+        // the server goes up and down (the ▾ has its room either way).
+        let tail = if small { 1.5 } else { 2. };
+        let slot = match (icons, small) {
+            (true, _) => tail,
+            (false, true) => 5.,
+            (false, false) => 6.,
+        } + if start.is_some() { tail } else { 0. };
+        let main: AnyElement = if power.stops {
+            button("panel-stop", IconName::Square, PanelAction::Stop, &power.main, cx).w_full().into_any_element()
+        } else {
+            // The page's main action, green like Play. It never asks: what
+            // else could be done first is behind its ▾.
+            let off = power.main.clone();
+            let lead = size(Button::new("panel-start"))
+                .success()
+                .icon(IconName::Play)
+                .when(!icons, |b| b.label("Start"))
+                .when(icons && off.is_none(), |b| b.tooltip("Start"))
+                .when_some(off.clone(), |b, why| b.tooltip(format!("Start: {why}")))
+                .disabled(off.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Start, window, cx)));
+            let el = match start.filter(|_| off.is_none()) {
+                Some(more) => {
+                    let size = if small { gpui_kit::component::Size::Small } else { gpui_kit::component::Size::Medium };
+                    widgets::split_menu(widgets::split_lead(lead).w(rems(slot - tail)), "panel-start-more", size, "Other ways to start", move |menu, _, _| {
+                        menu.item(more.clone().item())
+                    })
+                    .into_any_element()
+                }
+                None => lead.w_full().into_any_element(),
+            };
+            if off.is_none() { widgets::glow(el, cx.theme().success, cx).w_full().into_any_element() } else { el }
+        };
+        h_flex()
+            .map(|r| if shrinks { r.min_w_0() } else { r.flex_none() })
             .gap_2()
             // The page's pill names the state; only a transition shows here.
-            .when(busy, |r| r.child(Spinner::new().xsmall()));
-        if running {
-            let button = |id: &'static str, icon: IconName, action: PanelAction, cx: &mut Context<Self>| {
-                size(Button::new(id))
-                    .outline()
-                    .icon(icon)
-                    .map(|b| if icons { b.tooltip(action.label()) } else { b.label(action.label()) })
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.request(action, window, cx)))
-            };
-            return Some(
-                row.child(button("panel-restart", IconName::RotateCcw, PanelAction::Restart, cx))
-                    .child(button("panel-stop", IconName::Square, PanelAction::Stop, cx))
-                    .into_any_element(),
-            );
-        }
-        // The page's main action, green like Play. It never asks: what else
-        // could be done first is behind its ▾.
-        let start = start.filter(|_| !busy && blocked.is_none());
-        let lead = size(Button::new("panel-start"))
-            .success()
-            .icon(IconName::Play)
-            .label("Start")
-            .when(!small, |b| b.min_w_24())
-            .disabled(busy || blocked.is_some())
-            .when_some(blocked, |b, why| b.tooltip(why))
-            .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Start, window, cx)));
-        let button = match start {
-            Some(more) => {
-                let size = if small { gpui_kit::component::Size::Small } else { gpui_kit::component::Size::Medium };
-                widgets::split_menu(widgets::split_lead(lead), "panel-start-more", size, "Other ways to start", move |menu, _, _| {
-                    menu.item(more.clone().item())
-                })
-                .into_any_element()
-            }
-            None => lead.into_any_element(),
-        };
-        Some(row.child(widgets::glow(button, success, cx)).into_any_element())
-    }
-
-    /// A start or stop under way, in place of the buttons: the step, a bar
-    /// and the time, beside Stop (while starting) or Kill… (a stop that
-    /// has gone quiet; it still asks first).
-    fn progress_controls(&self, p: &hopper::hosting::progress::Progress, small: bool, icons: bool, cx: &mut Context<Self>) -> AnyElement {
-        use hopper::hosting::progress::ProgressKind;
-        let size = move |b: Button| if small { b.small() } else { b };
-        let button = if p.stuck {
-            Some(
-                size(Button::new("panel-kill"))
-                    .outline()
-                    .text_color(cx.theme().danger)
-                    .label("Kill…")
-                    .tooltip("End Java now. Changes since the last save are lost.")
-                    .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Kill, window, cx)))
-                    .into_any_element(),
-            )
-        } else if p.kind == ProgressKind::Start {
-            Some(
-                size(Button::new("panel-stop"))
-                    .outline()
-                    .icon(IconName::Square)
-                    .map(|b| if icons { b.tooltip("Stop") } else { b.label("Stop") })
-                    .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Stop, window, cx)))
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
-        // A width of its own, so nothing jumps as the words change.
-        let w = match (icons, small) {
-            (true, _) => 11.,
-            (false, true) => 16.,
-            (false, false) => 22.,
-        };
-        crate::server_progress::row("srv-progress", p, small, button, cx).w(rems(w)).flex_none().into_any_element()
+            .when(busy.is_some() && progress.is_none(), |r| r.child(Spinner::new().xsmall()))
+            .children(lead)
+            .child(div().flex_none().child(kill))
+            .child(div().flex_none().child(restart))
+            .child(div().flex_none().w(rems(slot)).child(main))
+            .into_any_element()
     }
 
     /// ⋯ for a server's header. `first`: what the header has no room for.
@@ -988,7 +994,6 @@ impl ServerControl {
                             crate::relay_setup::open(store.clone(), remote.clone(), name.clone(), window, cx)
                         }))
                     })
-                    .when(ready, |m| m.separator().item(act("Kill (no save)", IconName::Power, PanelAction::Kill).disabled(!up)))
                     .when(remove.is_some() || gone.is_some(), |m| m.separator())
                     .when_some(remove, |m, remote| {
                         let (store, name) = (store.clone(), name.clone());

@@ -6,8 +6,9 @@
   import { askPower } from './lib/consoleKit.js';
   import { progressSteps } from './lib/format.js';
 
-  /** server: a summary with `progress`; compact: one short line under the bar. */
-  let { server, compact = false } = $props();
+  /** server: a summary with `progress`; compact: one short line under the bar;
+   * kill: off where the page has its own Kill button. */
+  let { server, compact = false, kill = true } = $props();
   const p = $derived(server.progress);
   const tone = $derived(p?.stuck ? 'bad' : p?.kind === 'stop' ? 'stop' : p?.slow ? 'stop' : 'start');
 </script>
@@ -17,7 +18,7 @@
     {#if !compact}
       <div class="top">
         <span class="step">{p.label}</span>
-        {#if p.stuck}<button class="btn sm bad" onclick={(e) => { e.preventDefault(); e.stopPropagation(); askPower(server, 'kill'); }}>Kill…</button>{/if}
+        {#if p.stuck && kill}<button class="btn sm bad" onclick={(e) => { e.preventDefault(); e.stopPropagation(); askPower(server, 'kill'); }}>Kill…</button>{/if}
       </div>
     {/if}
     <div class="bar {tone}" role="progressbar" aria-valuenow={p.percent} aria-valuemin="0" aria-valuemax="100" aria-label={p.label}><i style:width="{p.percent}%"></i></div>

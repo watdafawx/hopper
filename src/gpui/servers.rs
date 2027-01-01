@@ -2765,7 +2765,7 @@ impl ServersView {
         let start = self.sync.update(cx, |p, cx| if p.server() == Some(s.root.as_path()) { p.start_first(cx) } else { None });
         let split = start.is_some();
         let buttons = crate::server_control::Buttons { small, icons: !keep(Step::ControlWords), start };
-        actions = actions.children(self.control.update(cx, |c, cx| c.controls(buttons, cx)));
+        actions = actions.child(self.control.update(cx, |c, cx| c.controls(buttons, cx)));
         let actions_key = [format!("{word}{via:?}{split}{}", look.full())];
         let header = if self.embedded {
             let chip_form = if !keep(Step::ChipIcons) {
