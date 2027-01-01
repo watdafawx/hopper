@@ -561,7 +561,12 @@ pub fn explain(d: &DiffEntry) -> String {
             "The pack and the server have different files with the same version ({}). Pushing puts the pack's file on the server.",
             v(&d.client)
         ),
-        DiffStatus::ClientNewer | DiffStatus::ServerNewer => format!(
+        DiffStatus::ServerNewer => format!(
+            "The server has v{}, the pack has v{}. Update the pack to match, or downgrade the server. Sync leaves it alone.",
+            v(&d.server),
+            v(&d.client)
+        ),
+        DiffStatus::ClientNewer => format!(
             "Client is v{}, server is v{}. Pushing copies the client's file over and removes the server's old one.",
             v(&d.client),
             v(&d.server)
@@ -668,10 +673,18 @@ impl Group {
     }
 }
 
+/// The server runs a newer version than the pack's. No sync of several mods
+/// sends the older one: only the row's own Downgrade does. A turned-off copy
+/// isn't what runs there, so turning the mod on is no downgrade.
+pub fn newer_there(d: &DiffEntry) -> bool {
+    d.status == DiffStatus::ServerNewer && !d.server.as_ref().is_some_and(|s| s.off)
+}
+
 /// What Apply does with picked rows: copy adds and updates up, delete
 /// server-only files (kept in .hopper-backups).
 pub fn apply_ops(rows: &[DiffEntry], inst: &Instance, server: &ServerInfo) -> Ops {
-    let mut up = push(rows, inst, server);
+    let sent: Vec<DiffEntry> = rows.iter().filter(|d| !newer_there(d)).cloned().collect();
+    let mut up = push(&sent, inst, server);
     up.extend(remove(rows, server));
     Ops {
         up,
@@ -1355,6 +1368,8 @@ pub fn chip_ops(act: RowAct, d: &DiffEntry, inst: &Instance, server: &ServerInfo
 /// What can be done to one of the instance's mods on its paired server.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ModAct {
+    /// Take the server's newer file into the pack.
+    Pull,
     /// Copy the client's file up (new on the server, or replacing its build).
     Push,
     /// Delete the server's copy.
@@ -1364,6 +1379,9 @@ pub enum ModAct {
 /// The server actions that make sense for a mod's row, most useful first.
 pub fn mod_acts(d: &DiffEntry) -> Vec<ModAct> {
     let mut acts = Vec::new();
+    if d.client.is_some() && newer_there(d) {
+        acts.push(ModAct::Pull);
+    }
     if d.client.is_some()
         && matches!(
             d.status,
@@ -1381,6 +1399,7 @@ pub fn mod_acts(d: &DiffEntry) -> Vec<ModAct> {
 /// A mod action as operations.
 pub fn mod_ops(act: ModAct, d: &DiffEntry, inst: &Instance, server: &ServerInfo) -> Ops {
     match act {
+        ModAct::Pull => chip_ops(RowAct::Pull, d, inst, server),
         ModAct::Push => chip_ops(RowAct::Push, d, inst, server),
         ModAct::RemoveFromServer => Ops {
             up: d
@@ -2618,6 +2637,37 @@ mod tests {
         assert_eq!(Group::of(&entry(DiffStatus::ServerNewer, "both", false)), Group::Update);
         assert_eq!(Group::of(&entry(DiffStatus::ServerStale, "both", false)), Group::ServerOnly);
         assert!(Group::Add.pickable() && !Group::KeptOff.pickable());
+    }
+
+    #[test]
+    fn only_downgrade_sends_an_older_version() {
+        let d = entry(DiffStatus::ServerNewer, "both", false);
+        let server = ServerInfo {
+            name: "S".into(),
+            root: "S".into(),
+            manager: crate::server::Manager::Unknown,
+            properties: Default::default(),
+            loader: None,
+            java: None,
+            max_memory: None,
+            remote: None,
+        };
+        let i = inst("I");
+        assert!(newer_there(&d));
+        assert!(apply_ops(std::slice::from_ref(&d), &i, &server).is_empty());
+        assert!(!chip_ops(RowAct::Push, &d, &i, &server).up.is_empty());
+        assert_eq!(mod_acts(&d), vec![ModAct::Pull, ModAct::Push, ModAct::RemoveFromServer]);
+        // A whole sync leaves it too.
+        let none = HashSet::new();
+        assert!(crate::server_update::removals(std::slice::from_ref(&d), &none).is_empty());
+        let old = ModInfo { file_name: "a-1.jar".into(), mod_id: "a".into(), version: "1.0".into(), side: "both".into(), ..Default::default() };
+        let new = ModInfo { file_name: "a-2.jar".into(), version: "2.0".into(), ..old.clone() };
+        let diff = crate::server_update::sync_diff(std::slice::from_ref(&old), std::slice::from_ref(&new), &none);
+        assert!(crate::sync::plan(&diff, Path::new("pack"), Path::new("srv")).is_empty(), "{diff:?}");
+        // A turned-off copy isn't what runs there.
+        let mut off = d.clone();
+        off.server.as_mut().unwrap().off = true;
+        assert!(!newer_there(&off));
     }
 
     #[test]

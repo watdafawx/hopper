@@ -290,6 +290,8 @@ pub struct AddonsView {
     /// The server shown with the pack, read once per frame of rows:
     /// (folder, name).
     pub(crate) paired: Option<(PathBuf, String)>,
+    /// The side card's server action while it runs.
+    pub(crate) server_busy: Option<hopper::rigsync::ModAct>,
     /// Rows fading out now: (since, projects).
     leaving: Option<(std::time::Instant, HashSet<u64>)>,
     /// Rows sliding up into the room the leaving ones left: (generation,
@@ -419,6 +421,7 @@ impl AddonsView {
             missing_next: None,
             measuring: 0,
             paired: None,
+            server_busy: None,
             leaving: None,
             slide: None,
             slide_gen: 0,

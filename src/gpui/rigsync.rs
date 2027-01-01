@@ -52,6 +52,9 @@ const NAME_MIN: f32 = 14.0;
 const ACTION_W: f32 = 12.5;
 /// The same with icon-only buttons (their words in the tooltip).
 const ACTION_W_COMPACT: f32 = 7.5;
+/// What "Downgrade" beside "Update pack" adds. Compact has no room for it:
+/// it moves into the row's ⋯.
+const ACTION_SECOND: f32 = 6.0;
 /// The tags column's least width for "Your mod" and "Client + server" both;
 /// under it the side shows as an icon by the name instead of folding away.
 const TAGS_SIDE: f32 = 13.5;
@@ -77,12 +80,13 @@ impl Fit {
     /// From the list's width in rem. Only from widths known before layout,
     /// so it never flips back and forth. In order, as room runs out: the
     /// version cell narrows, the tags go, then the buttons lose their words.
-    fn of(list: f32) -> Fit {
+    fn of(list: f32, two: bool) -> Fit {
         let free = list - Fit::FIXED;
-        let version = if free - ACTION_W - 10.0 - 6.0 >= NAME_MIN { 10.0 } else { 7.0 };
-        let tags = free - ACTION_W - version - NAME_MIN;
-        let compact = free - ACTION_W - version < NAME_MIN;
-        let action = if compact { ACTION_W_COMPACT } else { ACTION_W };
+        let wide = if two { ACTION_W + ACTION_SECOND } else { ACTION_W };
+        let version = if free - wide - 10.0 - 6.0 >= NAME_MIN { 10.0 } else { 7.0 };
+        let tags = free - wide - version - NAME_MIN;
+        let compact = free - wide - version < NAME_MIN;
+        let action = if compact { ACTION_W_COMPACT } else { wide };
         Fit {
             tags: (tags >= 6.0).then_some(tags.min(16.0)),
             version: if compact { 6.0 } else { version },
@@ -153,7 +157,7 @@ const BAR_FIT_MAX: usize = 6;
 #[derive(Clone)]
 struct PushRow {
     key: String,
-    /// "Uploading" while its jar goes, "Removing" and so on otherwise.
+    /// "Updating" while its jar goes, "Removing" and so on otherwise.
     busy: &'static str,
     done: &'static str,
     ops: Ops,
@@ -190,8 +194,10 @@ impl PushRow {
 /// A pushed row's words: (while it runs, once it's done).
 fn push_words(g: Group) -> (&'static str, &'static str) {
     match g {
-        Group::Add | Group::KeptOff => ("Uploading", "Added"),
-        Group::Update => ("Uploading", "Updated"),
+        // The same words as the row's own button, and the Mods tab's.
+        Group::Add => ("Adding", "Added"),
+        Group::KeptOff => ("Sending", "Sent"),
+        Group::Update => ("Updating", "Updated"),
         Group::ServerOnly => ("Removing", "Removed"),
         Group::TurnOff => ("Turning off", "Turned off"),
         Group::TurnOn => ("Turning on", "Turned on"),
@@ -583,7 +589,7 @@ impl SyncPanel {
             seen_rev,
             scroll: UniformListScrollHandle::new(),
             room: None,
-            fit: Fit::of(80.0),
+            fit: Fit::of(80.0, false),
             one_group: false,
             peek: None,
             _task: None,
@@ -698,6 +704,21 @@ impl SyncPanel {
                 }
             })
             .clone()
+    }
+
+    /// How many of `whole` a Sync leaves alone: the server has them newer.
+    fn newer(&self, cx: &App) -> usize {
+        let blacklist = &self.never_list(cx);
+        let unfiltered = Filters::default();
+        match &self.diff {
+            Some(Ok(d)) => d.iter().filter(|d| unfiltered.passes(d, blacklist) && rigsync::newer_there(d)).count(),
+            _ => 0,
+        }
+    }
+
+    /// What a Sync of the whole server would change.
+    fn to_send(&self, cx: &App) -> usize {
+        self.whole(cx).iter().filter(|g| Show::Needs.has(**g)).count().saturating_sub(self.newer(cx))
     }
 
     /// Compares `root`'s server with its pack (again when it is the same, so
@@ -1283,6 +1304,7 @@ impl SyncPanel {
         let other = if on_server_page { inst.name.clone() } else { server.name.clone() };
         let view = cx.entity();
         let working = self.syncing(cx);
+        let newer = self.newer(cx);
         let (state, to_change) = match &self.diff {
             _ if working => (ServerState::Working(Work::Pushing), 0),
             None if self.comparing => (ServerState::Comparing, 0),
@@ -1294,7 +1316,7 @@ impl SyncPanel {
             }
             Some(Ok(_)) => {
                 let n = self.whole(cx).iter().filter(|g| Show::Needs.has(**g)).count();
-                (if n == 0 { ServerState::InSync } else { ServerState::Differ { mods: n } }, n)
+                (if n == 0 { ServerState::InSync } else { ServerState::Differ { mods: n } }, n.saturating_sub(newer))
             }
         };
         // A push goes to the server: named by it on either page.
@@ -1304,7 +1326,13 @@ impl SyncPanel {
             ServerState::InSync => (format!("Same mods as {other}"), "Nothing to send or take.".into()),
             ServerState::Differ { mods } => (
                 format!("{} differ from {other}", if *mods == 1 { "1 mod".to_string() } else { format!("{mods} mods") }),
-                "Sync makes the server's mods match this instance.".into(),
+                if newer == 0 {
+                    "Sync makes the server's mods match this instance.".into()
+                } else if to_change == 0 {
+                    "The server's are newer. Update the pack from the Sync tab, or leave them.".into()
+                } else {
+                    "Sync sends this instance's mods. Newer ones on the server stay.".into()
+                },
             ),
             ServerState::Comparing => (format!("Comparing with {other}"), "Looking at both mod lists.".into()),
             ServerState::Working(_) => (format!("Sending to {named}"), "It takes a moment. Nothing else to do.".into()),
@@ -1401,7 +1429,7 @@ impl SyncPanel {
         let behind = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref()) == Standing::Behind;
         let whole = if matches!(self.diff, Some(Ok(_))) { self.whole(cx) } else { Rc::default() };
         let removes = whole.contains(&Group::ServerOnly);
-        let label = start_first_label(whole.iter().any(|g| Show::Needs.has(*g)), removes, behind)?;
+        let label = start_first_label(self.to_send(cx) > 0, removes, behind)?;
         let view = cx.entity();
         Some(MenuAction {
             icon: IconName::ServerCog,
@@ -1790,7 +1818,13 @@ impl SyncPanel {
             Some(Ok(d)) => hopper::server_update::removals(d, &self.never_list(cx)),
             _ => HashSet::new(),
         };
-        Shown { counts: whole_counts(self.whole(cx).iter().copied()), removes }
+        let blacklist = &self.never_list(cx);
+        let unfiltered = Filters::default();
+        let counts = match &self.diff {
+            Some(Ok(d)) => whole_counts(d.iter().filter(|d| unfiltered.passes(d, blacklist) && !rigsync::newer_there(d)).map(Group::of)),
+            _ => String::new(),
+        };
+        Shown { counts, removes }
     }
 
     /// "Never sync" asks first: the picked mods go on the list that leaves
@@ -1897,7 +1931,7 @@ impl SyncPanel {
         let g = Group::of(d);
         let (words, act) = match g {
             Group::Add => (("Adding", "Added"), RowAct::Push),
-            Group::Update if d.status == DiffStatus::ServerNewer => (("Replacing", "Replaced"), RowAct::Push),
+            Group::Update if rigsync::newer_there(d) => return None,
             Group::Update => (("Updating", "Updated"), RowAct::Push),
             Group::TurnOn => (("Turning on", "Turned on"), RowAct::Push),
             Group::TurnOff => (("Turning off", "Turned off"), RowAct::Remove),
@@ -2474,7 +2508,7 @@ impl SyncPanel {
                 let pack = inst.pack.as_ref().map(server_flow::pack_label).unwrap_or_default();
                 let on = self.pack_on.as_ref().map(|o| o.label.clone()).filter(|l| !l.is_empty());
                 let sent = match &self.diff {
-                    Some(Ok(_)) if self.whole(cx).iter().any(|g| Show::Needs.has(*g)) => " Nothing was sent yet.",
+                    Some(Ok(_)) if self.to_send(cx) > 0 => " Nothing was sent yet.",
                     Some(Ok(_)) => " Its mods are on the server, the rest isn't.",
                     _ => "",
                 };
@@ -2758,7 +2792,8 @@ impl SyncPanel {
         };
         // What Sync changes: the whole comparison, whatever the filters.
         let whole = self.whole(cx);
-        let to_change = whole.iter().filter(|g| Show::Needs.has(**g)).count();
+        let newer = self.newer(cx);
+        let to_change = self.to_send(cx);
         let to_remove = whole.iter().filter(|g| **g == Group::ServerOnly).count();
         let to_off = whole.iter().filter(|g| **g == Group::TurnOff).count();
         let to_on = whole.iter().filter(|g| **g == Group::TurnOn).count();
@@ -2799,13 +2834,15 @@ impl SyncPanel {
                 // Narrow: the icon and how many; the tooltip still says what.
                 .label(if lv >= 2 { if to_change > 0 { to_change.to_string() } else { String::new() } } else { label })
                 .map(|b| if to_change > 0 { b.primary() } else { b.outline() })
-                .tooltip(if held {
+                .tooltip(if to_change == 0 && newer > 0 && !nf_differs {
+                    SharedString::from("Nothing to send: the server's versions are newer. Sync never downgrades them.")
+                } else if held {
                     SharedString::from("Stop the server first: it needs the pack's NeoForge, which can't be installed while it runs.")
                 } else {
                     SharedString::from(format!("Makes the server's mods match this instance (leaving client-only ones out), and installs the pack's NeoForge on it if needed. Asks first; replaced files go to {}.", self.kept_in()))
                 })
                 // A row on its way would be sent twice.
-                .disabled(held || !self.acting.is_empty())
+                .disabled(held || !self.acting.is_empty() || (to_change == 0 && newer > 0 && !nf_differs))
                 .on_click(cx.listener(|this, _, w, cx| this.confirm_update(w, cx)))
         });
         let key = widgets::fit_key([format!("{:?} {n_sel} {to_change}", picks.iter().map(|s| s.label()).collect::<Vec<_>>()).as_str()]);
@@ -2936,11 +2973,12 @@ impl SyncPanel {
         let blocked = self.syncing(cx);
         let n_sel = picked.len();
         let n_remove = count(Group::ServerOnly, None);
-        let (n_add, n_update) = (count(Group::Add, None) + count(Group::KeptOff, None), count(Group::Update, None));
+        let n_newer = picked.iter().filter(|d| rigsync::newer_there(d)).count();
+        let (n_add, n_update) = (count(Group::Add, None) + count(Group::KeptOff, None), count(Group::Update, None) - n_newer);
         // Turning a jar off or on counts with the changes, not the removals.
         let n_off = count(Group::TurnOff, None) + count(Group::TurnOn, None);
         let n_push = n_add + n_update + n_off;
-        let parts = action_line(picked.iter());
+        let parts = action_line(picked.iter().filter(|d| !rigsync::newer_there(d)));
 
         let theme = cx.theme();
         let pushing = self.push.as_ref().map(Push::count);
@@ -2954,6 +2992,8 @@ impl SyncPanel {
             }
         } else if !parts.is_empty() {
             format!("{parts} on {}", server.name)
+        } else if n_newer > 0 {
+            "The server's versions are newer. Sync never downgrades them.".to_string()
         } else {
             "Nothing to sync.".to_string()
         };
@@ -3013,7 +3053,7 @@ impl SyncPanel {
                         let rows = PushRow::of(&picked, &inst, &srv);
                         // Removing asks first; adding and updating are backed up.
                         if n_remove > 0 {
-                            this.confirm_sync(rows, counts_text(picked.iter().map(Group::of)), n_push, n_remove, w, cx);
+                            this.confirm_sync(rows, counts_text(picked.iter().filter(|d| !rigsync::newer_there(d)).map(Group::of)), n_push, n_remove, w, cx);
                         } else {
                             this.selected.clear();
                             this.run_rows(rows, cx)
@@ -3495,9 +3535,11 @@ impl SyncPanel {
             let (d2, pair2, key2) = (d.clone(), pair.clone(), key.clone());
             Button::new(id(key_id))
                 .small()
-                .when(!lit, |b| b.outline())
-                .when(lit && !danger, |b| b.primary())
-                .icon(icon)
+                // "Update pack" is the row's filled button.
+                .when(!lit && key_id != "Update pack", |b| b.outline())
+                .when((lit && !danger) || key_id == "Update pack", |b| b.primary())
+                // Downgrade is words alone beside "Update pack".
+                .when(key_id != "Downgrade", |b| b.icon(icon))
                 // Tight: the icon alone, its words in the tooltip.
                 .map(|b| if compact { b.tooltip(label) } else { b.label(label) })
                 .when(danger, |b| b.with_variant(ButtonVariant::Danger))
@@ -3513,20 +3555,24 @@ impl SyncPanel {
                 }))
         };
         // The rarer direction, server to pack, sits in the row's ⋯.
-        let pull: Option<(String, (&'static str, &'static str))> = match g {
-            Group::Update if d.client.is_some() && d.server.is_some() => Some((
+        let pull: Option<(String, (&'static str, &'static str), RowAct)> = match g {
+            Group::Update if d.client.is_some() && d.server.is_some() && !rigsync::newer_there(d) => Some((
                 format!(
                     "Use server's version ({})",
                     d.server.as_ref().map(|m| m.version.clone()).unwrap_or_default()
                 ),
-                ("Pulling", "Pulled"),
+                ("Updating pack", "Pack updated"),
+                RowAct::Pull,
             )),
+            Group::Update if compact && d.client.is_some() && rigsync::newer_there(d) => {
+                Some(("Downgrade on server".to_string(), ("Downgrading", "Downgraded"), RowAct::Push))
+            }
             Group::ServerOnly | Group::ServerSide if d.status == DiffStatus::OnlyServer && !rigsync::is_proxy_mod(d) => {
-                Some(("Copy to pack".to_string(), ("Copying", "Copied")))
+                Some(("Copy to pack".to_string(), ("Copying", "Copied"), RowAct::Pull))
             }
             _ => None,
         };
-        let more = pull.map(|(label, words)| {
+        let more = pull.map(|(label, words, act)| {
             let (d2, pair2, key2, view) = (d.clone(), pair.clone(), key.clone(), cx.entity());
             let running = self.running;
             div()
@@ -3544,11 +3590,11 @@ impl SyncPanel {
                                 (d2.clone(), pair2.clone(), key2.clone(), view.clone(), label.clone());
                             menu.item(
                                 PopupMenuItem::new(label)
-                                    .icon(IconName::Download)
+                                    .icon(if matches!(act, RowAct::Push) { IconName::ArrowUp } else { IconName::Download })
                                     .disabled(running)
                                     .on_click(move |_, _, cx| {
                                         if let Some((s, i)) = &pair2 {
-                                            let ops = rigsync::chip_ops(RowAct::Pull, &d2, i, s);
+                                            let ops = rigsync::chip_ops(act, &d2, i, s);
                                             view.update(cx, |this, cx| this.act_row(key2.clone(), words, ops, cx));
                                         }
                                     }),
@@ -3570,22 +3616,25 @@ impl SyncPanel {
                 cx,
             ),
             Group::Update => {
-                let lead = if d.status == DiffStatus::ServerNewer {
-                    act("Replace", "Replace", IconName::ArrowUp, ("Replacing", "Replaced"), RowAct::Push, false)
-                        .when(!compact, |b| b.tooltip("The server has a newer version: this puts the pack's on it"))
+                let newer = rigsync::newer_there(d);
+                let lead = if newer {
+                    act("Update pack", "Update pack", IconName::ArrowDown, ("Updating pack", "Pack updated"), RowAct::Pull, false)
+                        .when(!compact, |b| b.tooltip("Puts the server's newer version in the pack"))
                 } else {
                     act("Update", "Update", IconName::ArrowUp, ("Updating", "Updated"), RowAct::Push, false)
                         .when(!compact, |b| {
                             b.tooltip(format!("Puts the pack's version on the server (the old jar goes to {})", kept))
                         })
                 };
-                match pair.as_ref().filter(|_| pid != 0 && d.client.is_some()) {
+                // A drag presses the same button on each row: not for these.
+                let sweep = |el: AnyElement, cx: &Context<Self>| if newer { el } else { sweep(el, cx) };
+                let first = match pair.as_ref().filter(|_| pid != 0 && d.client.is_some()) {
                     Some((_, inst)) => {
                         let (store, root) = (self.store.clone(), inst.root.clone());
                         widgets::split(
                             sweep(widgets::split_lead(lead).into_any_element(), cx),
                             id("changes"),
-                            widgets::Tint::Outline,
+                            if newer { widgets::Tint::Primary } else { widgets::Tint::Outline },
                             gpui_kit::component::Size::Small,
                             "What changed",
                             move |_, window, cx| {
@@ -3597,6 +3646,13 @@ impl SyncPanel {
                         .into_any_element()
                     }
                     None => sweep(lead.into_any_element(), cx),
+                };
+                if newer && !compact {
+                    let down = act("Downgrade", "Downgrade", IconName::ArrowUp, ("Downgrading", "Downgraded"), RowAct::Push, false)
+                        .tooltip(format!("Puts the pack's older version on the server (the newer jar goes to {})", kept));
+                    h_flex().gap_1().child(first).child(down).into_any_element()
+                } else {
+                    first
                 }
             }
             Group::ServerOnly => sweep(
@@ -3707,7 +3763,11 @@ impl SyncPanel {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Some((s, i)) = &pair2 {
-                                let ops = rigsync::apply_ops(std::slice::from_ref(&d2), i, s);
+                                let ops = match busy {
+                                    "Updating pack" | "Copying" => rigsync::chip_ops(RowAct::Pull, &d2, i, s),
+                                    "Downgrading" => rigsync::chip_ops(RowAct::Push, &d2, i, s),
+                                    _ => rigsync::apply_ops(std::slice::from_ref(&d2), i, s),
+                                };
                                 this.act_row(key2.clone(), (busy, done), ops, cx);
                             }
                         })),
@@ -3715,36 +3775,44 @@ impl SyncPanel {
                 .into_any_element()
         };
         let pushing = self.push.as_ref().and_then(|p| p.of(&key)).or_else(|| self.acting.get(&key).and_then(|p| p.of(&key)));
+        // A row under way shows the Mods tab's button: where its own was, the
+        // changelog half kept, filled from the left as it goes.
+        let changes = pair.as_ref().filter(|_| g == Group::Update && pid != 0 && d.client.is_some()).map(|(_, i)| i.root.clone());
+        let running = |words: String, icon: IconName, p: Option<f32>, cx: &mut Context<Self>| -> AnyElement {
+            let b = Button::new(id("push-busy"))
+                .small()
+                .outline()
+                .icon(icon)
+                .map(|b| if compact { b.tooltip(words) } else { b.label(words) });
+            let b = widgets::busy_button(b, p, cx);
+            let Some(root) = changes.clone() else { return b.into_any_element() };
+            let store = self.store.clone();
+            widgets::split(
+                widgets::split_lead(b),
+                id("changes"),
+                widgets::Tint::Outline,
+                gpui_kit::component::Size::Small,
+                "What changed",
+                move |_, window, cx| {
+                    cx.stop_propagation();
+                    crate::versions::open(store.clone(), root.clone(), pid, false, None, window, cx)
+                },
+                cx,
+            )
+            .into_any_element()
+        };
         let action: AnyElement = if let Some((state, busy, done)) = pushing {
             match state {
-                // A plain muted mark, not a disabled button: a disabled
-                // button's text measured 2.6:1 on the dark theme.
-                RowRun::Waiting => h_flex()
-                    .id(id("push-wait"))
-                    .flex_none()
-                    .h_6()
-                    .px_2()
-                    .gap_1()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(IconName::Clock).small())
-                    .when(!compact, |r| r.child("Waiting"))
-                    .when(compact, |r| r.tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Waiting").build(w, cx)))
-                    .into_any_element(),
+                RowRun::Waiting => running("Queued".to_string(), IconName::Download, None, cx),
                 RowRun::Moving(p) => {
-                    let pct = p.map(|p| format!("{}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32));
-                    let label = match (&pct, compact) {
-                        (Some(pct), true) => pct.clone(),
-                        (Some(pct), false) => format!("{busy} {pct}"),
-                        (None, _) => format!("{busy}…"),
+                    let words = match p {
+                        Some(p) => format!("{busy} {}%", (p.clamp(0.0, 1.0) * 100.0).floor() as u32),
+                        None => busy.to_string(),
                     };
-                    widgets::busy_button(Button::new(id("push-busy")).small().outline().label(label), p, cx).into_any_element()
+                    running(words, IconName::Hourglass, p, cx)
                 }
-                RowRun::Downloading => {
-                    let b = Button::new(id("push-fetch")).small().outline().tooltip("Hopper Server is downloading it");
-                    let b = if compact { b.label("…") } else { b.label("Downloading…") };
-                    widgets::busy_button(b, None, cx).into_any_element()
-                }
+                // Hopper Server gets it from its own link.
+                RowRun::Downloading => running("Downloading".to_string(), IconName::Hourglass, None, cx),
                 RowRun::Done => widgets::done_mark(id("done"), done, false, cx).into_any_element(),
                 RowRun::Failed(why) => failed_cell(&why, busy, done, cx),
             }
@@ -4118,7 +4186,7 @@ impl Render for SyncPanel {
         } else {
             0.0
         };
-        self.fit = Fit::of(room - side_w - 3.0);
+        self.fit = Fit::of(room - side_w - 3.0, self.newer(cx) > 0);
         self.build_items(cx);
         let body: AnyElement = match (self.section, &self.diff) {
             (Section::Configs, _) => self.configs.clone().into_any_element(),
@@ -4743,7 +4811,7 @@ mod tests {
         assert!(side_most(82.0, 15.0).is_some_and(|most| most >= 28.0));
         // Narrower: the column gives way so the rows stay whole.
         let most = side_most(60.0, 15.0).unwrap();
-        assert_eq!(Fit::of(60.0 - most - 3.0).version, 6.0);
+        assert_eq!(Fit::of(60.0 - most - 3.0, false).version, 6.0);
         assert_eq!(60.0 - most - 3.0, Fit::LEAST);
         // A mod page open beside it: no column.
         assert_eq!(side_most(49.0, 15.0), None);

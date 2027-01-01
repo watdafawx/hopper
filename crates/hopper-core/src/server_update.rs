@@ -579,6 +579,8 @@ fn whole_sync(mut diff: Vec<crate::model::DiffEntry>, hidden: &std::collections:
     for d in &mut diff {
         if crate::rigsync::blocks_join(d, hidden) {
             d.action = crate::model::DiffAction::DeleteFromServer;
+        } else if crate::rigsync::newer_there(d) {
+            d.action = crate::model::DiffAction::Skip;
         }
     }
     diff

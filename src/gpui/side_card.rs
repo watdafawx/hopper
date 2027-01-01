@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -33,6 +33,8 @@ pub struct SideCard {
     /// Listed for every server, not only this one.
     pub everywhere: bool,
     pub anyway: bool,
+    /// The server action under way, if any.
+    pub busy: Option<ModAct>,
 }
 
 /// The side icon and what it means, saying when only Modrinth or the jar
@@ -179,13 +181,19 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
     let mut actions = h_flex().flex_wrap().gap_1p5().pt_1();
     for act in rigsync::mod_acts(&d) {
         let (view, d) = (c.view.clone(), d.clone());
+        let newer = rigsync::newer_there(&d);
         let b = match act {
-            ModAct::Push => Button::new("side-push")
+            ModAct::Pull => Button::new("side-pull")
                 .primary()
+                .icon(IconName::ArrowDown)
+                .label("Update pack"),
+            ModAct::Push => Button::new("side-push")
+                .when(!newer, |b| b.primary())
+                .when(newer, |b| b.outline())
                 .icon(IconName::Upload)
                 .label(match d.status {
                     DiffStatus::ClientNewer => "Update on server",
-                    DiffStatus::ServerNewer => "Replace server's copy",
+                    DiffStatus::ServerNewer => "Downgrade on server",
                     _ => "Copy to server",
                 }),
             ModAct::RemoveFromServer => Button::new("side-remove")
@@ -193,6 +201,24 @@ fn body(c: &SideCard, _: &mut Window, cx: &mut App) -> AnyElement {
                 .outline()
                 .icon(IconName::Trash)
                 .label("Remove from server"),
+        };
+        // Its button says how it goes, as the Mods and Sync tabs' do.
+        let b = match c.busy {
+            Some(now) if now == act => widgets::busy_button(
+                b.outline().icon(IconName::Hourglass).label(match act {
+                    ModAct::Pull => "Updating pack",
+                    ModAct::Push => match d.status {
+                        DiffStatus::ClientNewer => "Updating",
+                        DiffStatus::ServerNewer => "Downgrading",
+                        _ => "Copying",
+                    },
+                    ModAct::RemoveFromServer => "Removing",
+                }),
+                None,
+                cx,
+            ),
+            Some(_) => b.disabled(true),
+            None => b,
         };
         actions = actions.child(b.small().on_click(move |_, window, cx| {
             view.update(cx, |this, cx| this.server_act(act, d.clone(), window, cx))
@@ -278,6 +304,7 @@ impl AddonsView {
             }),
             everywhere: entry.as_ref().is_some_and(|e| rigsync::is_hidden(e, &settings.sync_blacklist)),
             anyway: a.project_id != 0 && settings.sync_anyway.contains(&a.project_id),
+            busy: self.server_busy,
             entry,
         }
     }
@@ -329,14 +356,17 @@ impl AddonsView {
             return;
         };
         let ops = rigsync::mod_ops(act, &d, &inst, &server);
-        if ops.is_empty() {
+        if ops.is_empty() || self.server_busy.is_some() {
             return;
         }
+        self.server_busy = Some(act);
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let (results, carry) = cx
                 .background_spawn(async move { rigsync::run_report(ops, &server.root, &inst.root) })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                this.server_busy = None;
                 let n = match rigsync::summary(&results) {
                     Ok(done) => match carry.note() {
                         Some(note) => Notification::warning(format!("{done}
