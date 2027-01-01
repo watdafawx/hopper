@@ -2817,8 +2817,6 @@ impl ServersView {
                 c.child(div().flex_1().min_h_0().when(self.tab == TAB_MODS, |d| d.mx(rems(-INSET))).child(body))
             })
             .when(self.tab == TAB_OVERVIEW, |c| {
-                let overview = self.overview.clone();
-                let players = self.control.update(cx, |ctl, cx| ctl.players_view(&overview, cx));
                 let rcon = self.control.update(cx, |ctl, cx| ctl.rcon_notice(cx));
                 let relay = self.control.update(cx, |ctl, cx| ctl.relay_card(cx));
                 // Always there, a dash each while it is stopped: nothing under
@@ -2867,6 +2865,9 @@ impl ServersView {
                 // Beside the side list, inside the page's padding.
                 let room = self.detail_w - crate::server_nav::width(self.detail_w).0 - 2. * INSET;
                 let cards = crate::server_overview::cards(self.overview.read(cx), join, acts, room, cx);
+                let overview = self.overview.clone();
+                let everyone = codes.contains(&TAB_PLAYERS).then(|| to(TAB_PLAYERS));
+                let players = self.control.update(cx, |ctl, cx| ctl.players_view(&overview, room, everyone, cx));
                 let details = crate::server_overview::fold(
                     "overview-details",
                     "Server details",

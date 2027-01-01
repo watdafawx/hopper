@@ -9,9 +9,9 @@ use crate::widgets;
 use crate::panel_tabs::players;
 use std::rc::Rc;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::form::Field;
 use gpui_kit::component::spinner::Spinner;
@@ -70,6 +70,56 @@ impl MenuAction {
     }
 }
 impl EventEmitter<ControlEvent> for ServerControl {}
+
+/// Up to this many online players get a card with its buttons.
+const FEW_PLAYERS: usize = 4;
+const TILE_ROWS: usize = 4;
+
+/// How many player tiles fit side by side in `room` rem.
+fn tile_columns(room: f32) -> usize {
+    (((room + 0.5) / (12.4 + 0.5)) as usize).max(1)
+}
+
+/// Operators first, then by name whatever its capitals.
+fn order_players(names: &mut [String], is_op: impl Fn(&str) -> bool) {
+    names.sort_by_cached_key(|n| (!is_op(n), n.to_lowercase()));
+}
+
+type PlayerCommand = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// Kick and ban ask first, with a reason the player is shown.
+fn ask(action: &'static str, who: &str, command: &PlayerCommand, window: &mut Window, cx: &mut App) {
+    let (command, name) = (command.clone(), who.to_string());
+    let go = Rc::new(move |reason: String, window: &mut Window, cx: &mut App| {
+        let line = format!("{action} {name} {}", reason.replace(['\n', '\r'], " "));
+        command(line.trim().to_string(), window, cx)
+    });
+    players::ask_removal(action, who.to_string(), go, window, cx)
+}
+
+fn removal_item(action: &'static str, label: &str, who: &str, command: &PlayerCommand) -> PopupMenuItem {
+    let (who, command) = (who.to_string(), command.clone());
+    PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| ask(action, &who, &command, window, cx))
+}
+
+/// The operator (when `rank`) and whitelist entries of a player's menu.
+fn player_items(mut menu: PopupMenu, who: &str, op: Option<bool>, rank: bool, command: &PlayerCommand) -> PopupMenu {
+    let item = |label: &str, line: String| {
+        let command = command.clone();
+        PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| command(line.clone(), window, cx))
+    };
+    // Who is an operator isn't known on every panel: offer both then.
+    if rank && op != Some(true) {
+        menu = menu.item(item("Make operator", format!("op {who}")));
+    }
+    if rank && op != Some(false) {
+        menu = menu.item(item("Remove operator", format!("deop {who}")));
+    }
+    if rank {
+        menu = menu.separator();
+    }
+    menu.item(item("Add to whitelist", format!("whitelist add {who}"))).item(item("Remove from whitelist", format!("whitelist remove {who}")))
+}
 
 pub struct ServerControl {
     store: Entity<Store>,
@@ -1413,8 +1463,11 @@ impl ServerControl {
         .detach();
     }
 
-    /// The players online, each with their head and what can be done to them.
-    pub fn players_view(&self, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The players online, each with their head and what can be done to
+    /// them: a few as cards with their buttons, more as small tiles that open
+    /// a menu, four rows at most. `room` is the page's width in rem; `all`
+    /// opens the Players page, when this server has one.
+    pub fn players_view(&self, overview: &Entity<crate::server_overview::OverviewData>, room: f32, all: Option<Rc<dyn Fn(&mut Window, &mut App)>>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Ok(s)) = &self.stats else { return None };
         if !s.running || s.starting {
             return None;
@@ -1423,55 +1476,126 @@ impl ServerControl {
         if s.players.is_empty() {
             return Some(div().text_sm().text_color(theme.muted_foreground).child("Nobody online").into_any_element());
         }
-        let (online, max, players) = (s.online, s.max, s.players.clone());
+        let (online, max, mut players) = (s.online, s.max, s.players.clone());
         overview.update(cx, |o, cx| o.watch(&players, cx));
+        order_players(&mut players, |n| overview.read(cx).is_op(n) == Some(true));
+        let few = players.len() <= FEW_PLAYERS;
+        let columns = tile_columns(room);
+        let total = players.len();
+        // Without a Players page everyone has to be here.
+        let all = all.filter(|_| !few && total > columns * TILE_ROWS);
+        if all.is_some() {
+            players.truncate(columns * TILE_ROWS);
+        }
         self.store.update(cx, |st, _| {
             for name in &players {
                 st.want_image(&players::head_url(name));
                 st.want_image(&players::head_before(name));
             }
         });
-        let cards: Vec<AnyElement> = players.iter().enumerate().map(|(i, name)| self.player_card(i, name, overview, cx)).collect();
+        let list: AnyElement = if few {
+            let cards: Vec<AnyElement> = players.iter().enumerate().map(|(i, name)| self.player_card(i, name, overview, cx)).collect();
+            h_flex().flex_wrap().items_stretch().gap_3().children(cards).into_any_element()
+        } else {
+            let mut rows = v_flex().gap_2();
+            for (r, names) in players.chunks(columns).enumerate() {
+                let mut row = h_flex().gap_2();
+                for (c, name) in names.iter().enumerate() {
+                    row = row.child(div().flex_1().min_w_0().child(self.player_tile(r * columns + c, name, overview, cx)));
+                }
+                // A short last row keeps the tiles' width.
+                for _ in names.len()..columns {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                rows = rows.child(row);
+            }
+            rows.into_any_element()
+        };
         Some(
             v_flex()
                 .gap_2()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Players online ({online}/{max})")))
-                .child(h_flex().flex_wrap().items_stretch().gap_3().children(cards))
+                .child(list)
+                .children(all.map(|go| {
+                    h_flex().child(
+                        Button::new("players-all")
+                            .link()
+                            .small()
+                            .label(format!("Show all {total} on the Players page"))
+                            .on_click(move |_, window, cx| go(window, cx)),
+                    )
+                }))
                 .into_any_element(),
         )
     }
 
-    fn player_card(&self, i: usize, name: &str, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// Runs a player command from the Overview, then reads the operators again.
+    fn player_command(&self, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> Rc<dyn Fn(String, &mut Window, &mut App)> {
+        let (view, overview) = (cx.entity(), overview.clone());
+        Rc::new(move |line, window, cx| {
+            view.update(cx, |this, cx| this.run_command(line, window, cx));
+            overview.update(cx, |o, cx| o.players_changed(cx));
+        })
+    }
+
+    fn player_head(&self, name: &str, size: f32, cx: &App) -> Div {
         let store = self.store.read(cx);
         let head = store.image(&players::head_url(name)).or_else(|| store.image(&players::head_before(name)));
-        let head = div()
-            .size(rems(2.5))
+        div()
+            .size(rems(size))
             .flex_none()
             .rounded(crate::theme::radius_sm())
             .overflow_hidden()
-            .bg(theme.muted)
-            .children(head.map(|p| img(p.to_path_buf()).size_full().rounded(crate::theme::radius_sm())));
+            .bg(cx.theme().muted)
+            .children(head.map(|p| img(p.to_path_buf()).size_full().rounded(crate::theme::radius_sm())))
+    }
+
+    /// A busy server's player: head and name, the actions in a menu.
+    fn player_tile(&self, i: usize, name: &str, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> AnyElement {
         let op = overview.read(cx).is_op(name);
-        let view = cx.entity();
-        // Kick and ban ask first, with a reason the player is shown.
+        let command = self.player_command(overview, cx);
+        let head = self.player_head(name, 1.5, cx);
+        let muted = cx.theme().muted_foreground;
+        let chip = (op == Some(true)).then(|| widgets::chip(cx.theme().primary).child("OP"));
+        let who = name.to_string();
+        let (border, fg) = (cx.theme().border, cx.theme().foreground);
+        // Quiet like the cards, not a button's strong outline; grey under the
+        // pointer.
+        let look = ButtonCustomVariant::new(cx).color(fg.opacity(0.03)).foreground(fg).hover(fg.opacity(0.09)).active(fg.opacity(0.12));
+        Button::new(("player-tile", i))
+            .custom(look)
+            .border_1()
+            .border_color(border)
+            // The cards' fill at rest (the custom color alone comes out fainter).
+            .bg(fg.opacity(0.03))
+            .w_full()
+            .h(rems(2.5))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(head)
+                    .child(div().min_w_0().truncate().text_sm().child(name.to_string()))
+                    .children(chip)
+                    .child(div().flex_1())
+                    .child(gpui_kit::component::Icon::new(IconName::Ellipsis).small().flex_none().text_color(muted)),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                // Which player: the menu can cover the tile it came from.
+                let menu = menu.label(who.clone()).item(removal_item("kick", "Kick", &who, &command)).item(removal_item("ban", "Ban", &who, &command)).separator();
+                player_items(menu, &who, op, true, &command)
+            })
+            .into_any_element()
+    }
+
+    fn player_card(&self, i: usize, name: &str, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let head = self.player_head(name, 2.5, cx);
+        let op = overview.read(cx).is_op(name);
+        let command = self.player_command(overview, cx);
         let removal = |action: &'static str, label: &'static str| {
-            let (view, who) = (view.clone(), name.to_string());
-            Button::new((action, i)).small().outline().label(label).on_click(move |_, window, cx| {
-                let (view, name) = (view.clone(), who.clone());
-                let go = Rc::new(move |reason: String, window: &mut Window, cx: &mut App| {
-                    let line = format!("{action} {name} {}", reason.replace(['\n', '\r'], " "));
-                    view.update(cx, |this, cx| this.run_command(line.trim().to_string(), window, cx))
-                });
-                players::ask_removal(action, who.clone(), go, window, cx)
-            })
-        };
-        let command = {
-            let (view, overview) = (view.clone(), overview.clone());
-            Rc::new(move |line: String, window: &mut Window, cx: &mut App| {
-                view.update(cx, |this, cx| this.run_command(line, window, cx));
-                overview.update(cx, |o, cx| o.players_changed(cx));
-            })
+            let (command, who) = (command.clone(), name.to_string());
+            Button::new((action, i)).small().outline().label(label).on_click(move |_, window, cx| ask(action, &who, &command, window, cx))
         };
         let rank = op.map(|op| {
             let (command, line) = (command.clone(), format!("{} {name}", if op { "deop" } else { "op" }));
@@ -1481,18 +1605,14 @@ impl ServerControl {
                 .label(if op { "Remove op" } else { "Make op" })
                 .on_click(move |_, window, cx| command(line.clone(), window, cx))
         });
-        let who = name.to_string();
-        let more = Button::new(("player-more", i)).small().outline().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |mut menu, _, _| {
-            let item = |label: &str, line: String| {
-                let command = command.clone();
-                PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| command(line.clone(), window, cx))
-            };
-            // Who is an operator isn't known on every panel: offer both then.
-            if op.is_none() {
-                menu = menu.item(item("Make operator", format!("op {who}"))).item(item("Remove operator", format!("deop {who}"))).separator();
-            }
-            menu.item(item("Add to whitelist", format!("whitelist add {who}"))).item(item("Remove from whitelist", format!("whitelist remove {who}")))
-        });
+        let (who, items) = (name.to_string(), command.clone());
+        // The card has its own op button when the panel says who is one.
+        let more = Button::new(("player-more", i))
+            .small()
+            .outline()
+            .icon(IconName::Ellipsis)
+            .tooltip("More")
+            .dropdown_menu(move |menu, _, _| player_items(menu, &who, op, op.is_none(), &items));
         v_flex()
             .w(rems(18.))
             .max_w_full()
@@ -3068,5 +3188,24 @@ pub(crate) fn heap_text(xmx: &str) -> String {
     match x.char_indices().last() {
         Some((i, c)) if c.is_ascii_alphabetic() => format!("{} {}B", &x[..i], c.to_ascii_uppercase()),
         _ => x.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod player_list_tests {
+    use super::{order_players, tile_columns};
+
+    #[test]
+    fn operators_lead_then_names_whatever_their_capitals() {
+        let mut n: Vec<String> = ["zed", "Bob", "alex", "Mona"].map(String::from).into();
+        order_players(&mut n, |n| n == "Mona");
+        assert_eq!(n, ["Mona", "alex", "Bob", "zed"]);
+    }
+
+    #[test]
+    fn tiles_fill_the_room() {
+        assert_eq!(tile_columns(88.), 6);
+        assert_eq!(tile_columns(38.6), 3);
+        assert_eq!(tile_columns(5.), 1);
     }
 }
