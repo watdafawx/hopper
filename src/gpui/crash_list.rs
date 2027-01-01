@@ -74,7 +74,7 @@ pub struct Report {
 }
 
 /// A report's row line, context and card sureness, worked out once.
-type Verdicts = (String, Option<String>, Option<(hopper::crashdetect::Sureness, usize)>);
+pub(crate) type Verdicts = (String, Option<String>, Option<(hopper::crashdetect::Sureness, usize)>);
 
 /// What a game's or server's crash list holds; each view keeps one.
 pub struct CrashList {
@@ -351,6 +351,17 @@ fn roles(list: &[Report]) -> Vec<Role> {
     let items: Vec<hopper::crashgroup::Item> =
         list.iter().map(|r| hopper::crashgroup::Item { modified: r.modified, follow_up: r.follow_up, verdict: r.verdict.as_deref() }).collect();
     hopper::crashgroup::group(&items)
+}
+
+/// The newest `n` crashes of the server in `root`, for its Overview: reports
+/// that only follow from an earlier one are left out. `known` as for
+/// [`list_reports`]: the first call only lists them.
+pub(crate) fn newest(root: &Path, known: HashMap<(String, i64), Verdicts>, n: usize) -> Result<(Vec<Report>, HashMap<(String, i64), Verdicts>), String> {
+    let (mut list, known) = list_reports(root, known, true)?;
+    list.sort_by_key(|r| std::cmp::Reverse(r.modified));
+    list.retain(|r| !r.follow_up);
+    list.truncate(n);
+    Ok((list, known))
 }
 
 /// The crash reports of a game or server, newest first, the newest few with

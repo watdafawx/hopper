@@ -1216,7 +1216,10 @@ pub struct ServersView {
     /// The Sync tab was open when the page was left.
     sync_away: bool,
     /// The Overview's modpack readme shows in full.
+    /// The Overview's folded parts.
     pack_open: bool,
+    details_open: bool,
+    overview: Entity<crate::server_overview::OverviewData>,
     /// Each server's server-icon.png on this PC, by root: (the panel's
     /// stamp for it, the file once there).
     icons: HashMap<PathBuf, (Option<u64>, Option<PathBuf>)>,
@@ -1376,7 +1379,9 @@ impl ServersView {
         let control = cx.new(|cx| ServerControl::new(store.clone(), window, cx));
         let sync = cx.new(|cx| SyncPanel::new(store.clone(), control.clone(), window, cx));
         let strip = cx.new(|cx| crate::server_crash::CrashStrip::new(store.clone(), cx));
+        let overview = cx.new(|cx| crate::server_overview::OverviewData::new(store.clone(), cx));
         let subs = vec![
+            cx.observe(&overview, |_, _, cx| cx.notify()),
             cx.observe(&control, |_, _, cx| cx.notify()),
             cx.observe(&sync, |_, _, cx| cx.notify()),
             cx.observe(&strip, |_, _, cx| cx.notify()),
@@ -1520,6 +1525,8 @@ impl ServersView {
             tab: if embedded { TAB_SYNC } else { TAB_OVERVIEW },
             sync_away: false,
             pack_open: false,
+            details_open: false,
+            overview,
             icons: HashMap::new(),
             pack_markers: Default::default(),
             detail_w: 80.0,
@@ -2400,7 +2407,7 @@ impl ServersView {
             .paired(s)
             .and_then(|i| i.pack.as_ref())
             .map_or(0, |p| p.project_id);
-        if self.tab == 0 && pack_id != 0 {
+        if self.tab == TAB_OVERVIEW && self.pack_open && pack_id != 0 {
             self.store.update(cx, |st, _| st.want_pack_page(pack_id));
         }
         if pack_id != 0 {
@@ -2812,64 +2819,114 @@ impl ServersView {
                 let players = self.control.update(cx, |ctl, cx| ctl.players_view(cx));
                 let rcon = self.control.update(cx, |ctl, cx| ctl.rcon_notice(cx));
                 let relay = self.control.update(cx, |ctl, cx| ctl.relay_card(cx));
-                // Stopped, the cards would be all dashes: the header's
-                // figures say what there is.
-                let cards = pstats
-                    .as_ref()
-                    .is_some_and(|p| p.running || p.starting || p.crashed)
-                    .then(|| self.control.update(cx, |ctl, cx| ctl.stat_cards(cx)))
-                    .flatten();
-                if pack_id != 0 {
-                    self.pack_desc.update(cx, |d, _| d.show_pack(pack_id));
+                // Always there, a dash each while it is stopped: nothing under
+                // them moves as the server goes up and down.
+                let figures = self.control.update(cx, |ctl, cx| ctl.stat_cards(cx));
+                let st = self.store.read(cx);
+                let codes = tabs_for(remote, st.site_of(&s.root).is_some(), st.is_hosted(&s.root));
+                let target = match &self.target {
+                    Some(t) => t.as_ref().ok().cloned(),
+                    None => self.local_target.clone(),
                 }
+                .filter(|_| codes.contains(&TAB_BACKUPS));
+                let busy = self.control.read(cx).busy(cx);
+                let stamp = look.kind as u64 * 2 + u64::from(busy == Some(hopper::panel::PanelAction::Backup));
+                self.overview.update(cx, |o, cx| o.show(&s.root, target, stamp, cx));
+                let prop = |k: &str| s.properties.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
+                let word = |v: &str| {
+                    let mut c = v.chars();
+                    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+                };
+                let join = crate::server_overview::Join {
+                    address: addresses.first().cloned(),
+                    port: s.port(),
+                    facts: prop("white-list")
+                        .map(|w| format!("Whitelist {}", if w == "true" { "on" } else { "off" }))
+                        .into_iter()
+                        .chain(["difficulty", "gamemode"].into_iter().filter_map(|k| prop(k).map(word)))
+                        .collect(),
+                };
+                let view = cx.entity();
+                let to = |code: usize| -> Rc<dyn Fn(&mut Window, &mut App)> {
+                    let view = view.clone();
+                    Rc::new(move |_, cx| view.update(cx, |this, cx| this.set_tab(code, cx)))
+                };
+                let (see, control) = (view.clone(), self.control.clone());
+                let acts = crate::server_overview::Acts {
+                    see: Rc::new(move |rel, _, cx| see.update(cx, |this, cx| this.see_crash(Some(rel), cx))),
+                    all_crashes: to(TAB_LOGS),
+                    backups: codes.contains(&TAB_BACKUPS).then(|| to(TAB_BACKUPS)),
+                    back_up: (pstats.is_some() && self.control.read(cx).ready()).then(|| -> Rc<dyn Fn(&mut Window, &mut App)> {
+                        Rc::new(move |window, cx| control.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Backup, window, cx)))
+                    }),
+                    schedule: codes.contains(&TAB_SCHEDULE).then(|| to(TAB_SCHEDULE)),
+                };
+                // Beside the side list, inside the page's padding.
+                let room = self.detail_w - crate::server_nav::width(self.detail_w).0 - 2. * INSET;
+                let cards = crate::server_overview::cards(self.overview.read(cx), join, acts, room, cx);
+                let details = crate::server_overview::fold(
+                    "overview-details",
+                    "Server details",
+                    "Java, loader, memory, world settings",
+                    self.details_open.then(|| {
+                        v_flex()
+                            .gap_3()
+                            .children(s.properties.get("motd").and_then(|m| motd_line(m, cx)).map(|m| m.text_sm()))
+                            .child(div().text_sm().child(info))
+                            .into_any_element()
+                    }),
+                    {
+                        let view = view.clone();
+                        move |_, cx| {
+                            view.update(cx, |this, cx| {
+                                this.details_open = !this.details_open;
+                                cx.notify();
+                            })
+                        }
+                    },
+                    cx,
+                );
                 let pack = (pack_id != 0).then(|| {
-                    let store = self.store.read(cx);
-                    let page = store.pack_page(pack_id);
-                    let icon = match page {
-                        Some(crate::store::PackPage::Ready(m, ..)) => m.icon().and_then(|u| store.image(u)),
-                        _ => None,
-                    };
-                    let ready = matches!(page, Some(crate::store::PackPage::Ready(..)));
-                    let open = self.pack_open;
-                    let theme = cx.theme().clone();
-                    v_flex()
-                        .gap_3()
-                        .child(div().text_base().font_weight(FontWeight::BOLD).child("Modpack"))
-                        // A long readme is clipped until asked for.
-                        .child(
-                            div()
-                                .when(ready && !open, |d| d.max_h(rems(24.)).overflow_hidden())
-                                .child(widgets::pack_page(page, icon, &self.pack_desc, true, cx)),
-                        )
-                        .when(ready, |c| {
-                            c.child(
-                                h_flex().justify_center().child(
-                                    Button::new("pack-more")
-                                        .ghost()
-                                        .small()
-                                        .text_color(theme.muted_foreground)
-                                        .icon(if open { IconName::ChevronUp } else { IconName::ChevronDown })
-                                        .label(if open { "Show less" } else { "Show more" })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.pack_open = !this.pack_open;
-                                            cx.notify();
-                                        })),
-                                ),
-                            )
-                        })
+                    let body = self.pack_open.then(|| {
+                        self.pack_desc.update(cx, |d, _| d.show_pack(pack_id));
+                        let store = self.store.read(cx);
+                        let page = store.pack_page(pack_id);
+                        let icon = match page {
+                            Some(crate::store::PackPage::Ready(m, ..)) => m.icon().and_then(|u| store.image(u)),
+                            _ => None,
+                        };
+                        widgets::pack_page(page, icon, &self.pack_desc, true, cx).into_any_element()
+                    });
+                    let name = paired.as_ref().map(|i| i.name.clone()).unwrap_or_default();
+                    crate::server_overview::fold(
+                        "overview-pack",
+                        "Modpack",
+                        name,
+                        body,
+                        {
+                            let view = view.clone();
+                            move |_, cx| {
+                                view.update(cx, |this, cx| {
+                                    this.pack_open = !this.pack_open;
+                                    cx.notify();
+                                })
+                            }
+                        },
+                        cx,
+                    )
                 });
                 c.child(
                     v_flex()
                         .id("server-overview")
                         .flex_1()
                         .min_h_0()
-                        .gap_5()
+                        .gap_3()
+                        .children(figures)
+                        .child(cards)
                         .children(rcon)
-                        .children(cards)
-                        .children(relay)
-                        .children(s.properties.get("motd").and_then(|m| motd_line(m, cx)).map(|m| m.text_sm()))
-                        .child(div().text_sm().child(info))
                         .children(players)
+                        .children(relay)
+                        .child(details)
                         .children(pack)
                         .overflow_y_scrollbar(),
                 )

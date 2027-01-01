@@ -1343,16 +1343,10 @@ impl ServerControl {
                                 })),
                         ),
                 )
-                .child(
-                    card("card-world", IconName::HardDrive, "World")
-                        .child(value(
-                            if s.world_size.is_empty() { dash() } else { s.world_size.clone() },
-                            String::new(),
-                        ))
-                        .when(live && !s.started.is_empty(), |c| {
-                            c.child(widgets::caption(s.up_text(), cx).text_xs())
-                        }),
-                )
+                // Only panels that measure the world (Crafty) get the card.
+                .when(!s.world_size.is_empty(), |r| {
+                    r.child(card("card-world", IconName::HardDrive, "World").child(value(s.world_size.clone(), String::new())))
+                })
                 .into_any_element(),
         )
     }
