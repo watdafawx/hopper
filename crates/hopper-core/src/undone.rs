@@ -404,6 +404,25 @@ mod tests {
         assert_eq!(crate::backups::count_since(&p.inst.root, 1020).0, 0);
     }
 
+    /// Rows of one History folder (removed within the same second) keep
+    /// their order too.
+    #[test]
+    fn undo_keeps_the_order_of_rows_that_share_a_folder() {
+        let mut p = Pack::new("same", &["Ant", "Bee", "Cat", "Dog"]);
+        for m in ["Ant", "Bee", "Cat"] {
+            // Its own action, as one press in the app is.
+            let _row = actor::batch(&p.inst.root, Who::you());
+            let i = p.at(m);
+            install::remove(&mut p.inst, i).unwrap();
+        }
+        p.settle();
+        let before = p.places();
+        p.press("Ant");
+        assert_eq!(p.places(), before);
+        p.press("Bee");
+        assert_eq!(p.places(), before);
+    }
+
     /// An update, and its Undo, which is a swap: the row keeps saying
     /// "Updated" with its versions.
     #[test]

@@ -2161,7 +2161,9 @@ fn group_batches(sets: Vec<Set>) -> Vec<Set> {
     for s in &mut out {
         s.files.sort_by_key(|f| f.name.to_lowercase());
     }
-    out.sort_by_key(|s| std::cmp::Reverse(s.when));
+    // Rows of one second go by name, not by the order they were read in: an
+    // undone one is read last, and must not move.
+    out.sort_by_cached_key(|s| (std::cmp::Reverse(s.when), s.files.first().map(|f| f.name.to_lowercase())));
     out
 }
 
