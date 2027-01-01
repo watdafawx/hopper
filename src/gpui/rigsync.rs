@@ -31,7 +31,7 @@ use hopper::panel::PanelAction;
 use hopper::rigsync::{self, EnvFilter, Filters, Group, Ops, RowAct, SourceFilter, row_key};
 use hopper::server::{ServerInfo, Status};
 use hopper::serverpack::Annotation;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -338,6 +338,9 @@ pub struct SyncPanel {
     /// The filter's pick; None picks Needs action when something does,
     /// else All.
     show: Option<Show>,
+    /// [`Self::whole`], kept until the comparison or the settings change: it
+    /// walks every mod (1,150 in a big pack), and a frame asks a dozen times.
+    groups: OnceCell<Rc<[Group]>>,
 
     filters: Filters,
     search: Entity<InputState>,
@@ -443,6 +446,8 @@ impl SyncPanel {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search mods"));
         let mut subs = vec![
             cx.observe(&store, |this, _, cx| {
+                // The never-sync list is a setting.
+                this.groups.take();
                 // The server or the pack's mods changed elsewhere: compare again.
                 let rev = this.compare_key(cx);
                 // The echo is the server's own change events. A mod the
@@ -538,6 +543,7 @@ impl SyncPanel {
             nf_versions: None,
             nf_loading: false,
             show: None,
+            groups: OnceCell::new(),
             filters: Filters::default(),
             search,
             selected: HashSet::new(),
@@ -681,13 +687,17 @@ impl SyncPanel {
     }
 
     /// Every row's group, whatever the filters (blacklisted rows left out).
-    fn whole(&self, cx: &App) -> Vec<Group> {
-        let blacklist = &self.never_list(cx);
-        let unfiltered = Filters::default();
-        match &self.diff {
-            Some(Ok(d)) => d.iter().filter(|d| unfiltered.passes(d, blacklist)).map(Group::of).collect(),
-            _ => Vec::new(),
-        }
+    fn whole(&self, cx: &App) -> Rc<[Group]> {
+        self.groups
+            .get_or_init(|| {
+                let blacklist = &self.never_list(cx);
+                let unfiltered = Filters::default();
+                match &self.diff {
+                    Some(Ok(d)) => d.iter().filter(|d| unfiltered.passes(d, blacklist)).map(Group::of).collect(),
+                    _ => Rc::default(),
+                }
+            })
+            .clone()
     }
 
     /// Compares `root`'s server with its pack (again when it is the same, so
@@ -705,6 +715,7 @@ impl SyncPanel {
             };
             self.result = None;
             self.carry = None;
+            self.groups.take();
             self.diff = None;
             // Another server's crash isn't this one's.
             self.crash = None;
@@ -1010,9 +1021,13 @@ impl SyncPanel {
                         // survive a rescan.
                         rigsync::keep_picks(&mut this.selected, &d);
                         this.note = Some(note);
+                        this.groups.take();
                         this.diff = Some(Ok(d));
                     }
-                    Err(e) => this.diff = Some(Err(e)),
+                    Err(e) => {
+                        this.groups.take();
+                        this.diff = Some(Err(e));
+                    }
                 }
                 if std::mem::take(&mut this.rescan_pending) {
                     this.rescan_soon(cx);
@@ -1231,6 +1246,7 @@ impl SyncPanel {
             return;
         }
         self.server = Some(root);
+        self.groups.take();
         self.diff = None;
         self.result = None;
         self.crash = None;
@@ -1379,7 +1395,7 @@ impl SyncPanel {
             return None;
         }
         let behind = server_flow::standing(inst.pack.as_ref(), self.pack_on.as_ref()) == Standing::Behind;
-        let whole = if matches!(self.diff, Some(Ok(_))) { self.whole(cx) } else { Vec::new() };
+        let whole = if matches!(self.diff, Some(Ok(_))) { self.whole(cx) } else { Rc::default() };
         let removes = whole.contains(&Group::ServerOnly);
         let label = start_first_label(whole.iter().any(|g| Show::Needs.has(*g)), removes, behind)?;
         let view = cx.entity();
@@ -1715,6 +1731,7 @@ impl SyncPanel {
                     if note.is_some() {
                         self.note = note;
                     }
+                    self.groups.take();
                     self.diff = Some(diff);
                 }
                 cx.notify();
@@ -1731,6 +1748,7 @@ impl SyncPanel {
                 if note.is_some() {
                     self.note = note;
                 }
+                self.groups.take();
                 self.diff = Some(diff);
                 cx.notify();
             }
@@ -1744,6 +1762,9 @@ impl SyncPanel {
 
     /// Picked rows the filters show: a pick the filters hide does nothing.
     fn selected_rows(&self, cx: &App) -> Vec<DiffEntry> {
+        if self.selected.is_empty() {
+            return Vec::new();
+        }
         self.visible(cx)
             .into_iter()
             .filter(|e| self.selected.contains(&row_key(e)))
@@ -1765,7 +1786,7 @@ impl SyncPanel {
             Some(Ok(d)) => hopper::server_update::removals(d, &self.never_list(cx)),
             _ => HashSet::new(),
         };
-        Shown { counts: whole_counts(self.whole(cx).into_iter()), removes }
+        Shown { counts: whole_counts(self.whole(cx).iter().copied()), removes }
     }
 
     /// "Never sync" asks first: the picked mods go on the list that leaves
@@ -2344,13 +2365,16 @@ impl SyncPanel {
         // The pairing's facts as chips on the title row (loader, server
         // pack), not lines of their own: the list keeps the room.
         let mut chips: Vec<AnyElement> = Vec::new();
+        // NeoForge says whether the server can take the pack: kept whole, so
+        // the pack button shortens before it's cut.
+        let mut loader: Option<AnyElement> = None;
         match (&nf_mismatch, &pack_nf, &self.server_nf) {
-            (Some(t), _, _) => chips.push(
+            (Some(t), _, _) => loader = Some(
                 widgets::chip(theme.warning)
                     .child(h_flex().gap_1().child(Icon::new(IconName::TriangleAlert).xsmall()).child(t.clone()))
                     .into_any_element(),
             ),
-            (None, Some(p), Some(_)) => chips.push(
+            (None, Some(p), Some(_)) => loader = Some(
                 widgets::chip(theme.success)
                     .child(h_flex().gap_1().child(Icon::new(IconName::CircleCheck).xsmall()).child(format!("NeoForge {p} on both")))
                     .into_any_element(),
@@ -2360,7 +2384,9 @@ impl SyncPanel {
         match self.note.as_ref().map(|a| (a.server_pack_jars, &a.note, a.flagged)) {
             Some((Some(n), _, _)) => chips.push(
                 widgets::chip(theme.muted_foreground)
-                    .child(format!("Server pack lists {}", hopper::words::count(n, "mod")))
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(format!("Server pack lists {}", hopper::words::count(n, "mod"))))
                     .into_any_element(),
             ),
             Some((None, Some(note), f)) => {
@@ -2376,14 +2402,15 @@ impl SyncPanel {
             .child(div().text_sm().text_color(theme.muted_foreground).child("Paired with"))
             .child(repair);
         let no_server_pack = inst.pack.as_ref().is_some_and(|p| p.server_pack_file_id == 0);
-        let key = widgets::fit_key([inst.name.as_str(), server.name.as_str(), &chips.len().to_string()]);
+        let key = widgets::fit_key([inst.name.as_str(), server.name.as_str(), &chips.len().to_string(), &loader.is_some().to_string()]);
         let row = h_flex()
                     .w_full()
                     .gap_3()
                     .child(widgets::thumb(icon.as_deref(), rems(2.), cx))
                     .child(title)
-                    // No width of its own: the chips take what's left and
-                    // ellipsize, so they never make the row step down.
+                    .children(loader.map(|c| div().flex_none().child(c)))
+                    // No width of its own: the other chips take what's left
+                    // and ellipsize, so they never make the row step down.
                     .child(h_flex().w_0().flex_1().min_w_0().gap_1p5().overflow_hidden().children(chips))
                     .when(
                         inst.pack
@@ -2489,7 +2516,7 @@ impl SyncPanel {
             widgets::clickable(
                 h_flex()
                     .id("drift-chip")
-                    .flex_none()
+                    .min_w_0()
                     .gap_1p5()
                     .px_2()
                     .map(widgets::chip_pad)
@@ -2499,7 +2526,7 @@ impl SyncPanel {
                     .font_semibold()
                     .text_color(crate::theme::chip_ink(warn))
                     .child(Icon::new(IconName::TriangleAlert).xsmall())
-                    .child(format!("Also differs: {}", d.summary()))
+                    .child(div().min_w_0().truncate().child(format!("Also differs: {}", d.summary())))
                     .child(Icon::new(IconName::ChevronRight).xsmall()),
                 cx,
             )
@@ -4076,8 +4103,9 @@ impl Render for SyncPanel {
         let sections = h_flex()
             .gap_3()
             .items_center()
-            .child(div().flex_1().min_w_0().child(sections))
-            .children(drift_chip);
+            .child(div().flex_grow(1.).flex_shrink_0().child(sections))
+            // The chip gives way, never the tabs.
+            .child(h_flex().min_w_0().children(drift_chip));
         // The list's width: the work area less the side column and padding.
         let side_w = if side {
             self.side_panel.layout(self.store.read(cx).settings(), window).width

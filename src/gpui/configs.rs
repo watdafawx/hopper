@@ -26,6 +26,7 @@ use hopper::folderrules::{self as fr, Mode, Rule};
 use hopper::instances::Instance;
 use hopper::model::SyncOp;
 use hopper::server::ServerInfo;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -252,6 +253,9 @@ pub struct ConfigsPanel {
     list: ListState,
     items_for: Option<(Arc<ConfigDiff>, Show)>,
     needs_seen: Option<usize>,
+    /// [`Self::needs_count`], kept until the files, the folder or what's
+    /// relevant change: a big pack has thousands, and every frame asks.
+    needs: OnceCell<Option<usize>>,
     /// What the "Also differs" warning weighs; None until it's worked out.
     relevant: Option<Drift>,
     /// Mod keys of mods the server doesn't run: their configs aren't needed.
@@ -309,6 +313,7 @@ impl ConfigsPanel {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             items_for: None,
             needs_seen: None,
+            needs: OnceCell::new(),
             relevant: None,
             client_mods: Arc::default(),
             _ticker: None,
@@ -337,6 +342,7 @@ impl ConfigsPanel {
                 self.compare(deep, cx);
             }
         } else if let Some(d) = self.diff.as_mut() {
+            self.needs.take();
             configdiff::mark_client_mods(Arc::make_mut(d), &self.client_mods);
             self.needs_changed(cx);
             cx.notify();
@@ -390,6 +396,7 @@ impl ConfigsPanel {
     pub fn focus(&mut self, folder: &str, filter: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |s, cx| s.set_value(filter.to_string(), window, cx));
         self.query = filter.trim().to_lowercase();
+        self.needs.take();
         self.folder = folder.to_string();
         self.reset(cx);
     }
@@ -403,6 +410,7 @@ impl ConfigsPanel {
         self.was_online = self.online(cx);
         if fresh {
             self.present = None;
+            self.needs.take();
             self.diff = None;
         }
         let Some((s, inst)) = self.pair(cx) else {
@@ -420,6 +428,7 @@ impl ConfigsPanel {
                 this.present = Some(present);
                 let folders = this.folders(cx);
                 if !folders.contains(&this.folder) {
+                    this.needs.take();
                     this.folder = folders.first().cloned().unwrap_or_default();
                 }
                 this.reset(cx);
@@ -431,6 +440,7 @@ impl ConfigsPanel {
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
+        self.needs.take();
         self.diff = None;
         self.selected.clear();
         self.message = None;
@@ -487,6 +497,7 @@ impl ConfigsPanel {
                 if this.folder == folder {
                     this.running = false;
                     this._ticker = None;
+                    this.needs.take();
                     this.diff = Some(Arc::new(r));
                     this.needs_changed(cx);
                     cx.notify();
@@ -501,8 +512,10 @@ impl ConfigsPanel {
     /// Files in Needs action for the open folder (whatever the search),
     /// for the Configs tab's count. None until compared.
     pub fn needs_count(&self) -> Option<usize> {
-        let d = self.diff.as_ref()?;
-        Some(d.files.iter().filter(|f| Show::Needs.groups().contains(&self.grp(f))).count())
+        *self.needs.get_or_init(|| {
+            let d = self.diff.as_ref()?;
+            Some(d.files.iter().filter(|f| Show::Needs.groups().contains(&self.grp(f))).count())
+        })
     }
 
     fn needs_changed(&mut self, cx: &mut Context<Self>) {
@@ -554,6 +567,7 @@ impl ConfigsPanel {
             return;
         }
         self.adding = false;
+        self.needs.take();
         self.folder = name.clone();
         let rule = self.rule(cx);
         self.set_rule(rule, cx);
@@ -798,6 +812,7 @@ impl ConfigsPanel {
 
     pub fn set_relevant(&mut self, relevant: Option<Drift>, cx: &mut Context<Self>) {
         if self.relevant.is_some() || relevant.is_some() {
+            self.needs.take();
             self.relevant = relevant;
             self.items_for = None;
             self.needs_changed(cx);
@@ -1372,6 +1387,7 @@ impl ConfigsPanel {
                     folder_ix,
                     cx.listener(move |this, ix: &usize, _, cx| {
                         if let Some(f) = fl.get(*ix) {
+                            this.needs.take();
                             this.folder = f.clone();
                             this.reset(cx);
                         }
