@@ -35,6 +35,7 @@
   const sid = $derived(server.id);
 
   const ROW = 34;
+  let bodyW = $state(9999); // the folder view's own width
   let entries = $state([]);
   let loading = $state(true);
   let error = $state('');
@@ -795,7 +796,7 @@
     <input type="file" hidden webkitdirectory bind:this={folderPick} onchange={(e) => picked(e, true)} />
   </div>
 
-  <div class="body">
+  <div class="body" class:w1={bodyW <= 1000} class:w2={bodyW <= 820} class:w3={bodyW <= 660} bind:clientWidth={bodyW}>
     {#if prefs.tree}
       <div class="treepane"><FileTree {base} rootName={server.name} current={path} go={navTo} onDrop={dropOn} version={treeVersion} /></div>
     {/if}
@@ -1153,6 +1154,7 @@
   .kv { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; }
   .sel-t { user-select: text; word-break: break-all; }
   .icon { padding: 4px 6px; }
-  @media (max-width: 1100px) { .prev { display: none; } }
-  @media (max-width: 860px) { .treepane { display: none; } .c-date, .c-kind { display: none; } }
+  /* By the room beside the lists, so the names keep theirs: the type goes first, then the preview and the tree. */
+  .w1 .c-kind, .w2 .prev, .w3 .treepane { display: none; }
+  @media (max-width: 560px) { .c-date { display: none; } }
 </style>

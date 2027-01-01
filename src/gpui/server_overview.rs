@@ -29,6 +29,8 @@ struct Newest {
     size: u64,
     full: bool,
     kind: String,
+    /// What went wrong while it was made.
+    warning: Option<String>,
 }
 
 /// What the Overview knows of the server it shows.
@@ -135,6 +137,7 @@ fn newest(v: &Value) -> Option<Newest> {
             size: b["size"].as_u64().unwrap_or(0),
             full: b["scope"] == "full",
             kind: b["kind"].as_str().unwrap_or("").to_string(),
+            warning: hopper::hosting::backup::warning_line(&serde_json::from_value::<Vec<String>>(b["warnings"].clone()).unwrap_or_default()),
         })
         .max_by_key(|b| b.at)
 }
@@ -304,7 +307,7 @@ fn backup_card(d: &OverviewData, open: Act, acts: &Acts, cx: &App) -> Div {
         None => c.child(widgets::skeleton_rows(1, rems(2.75), cx)),
         Some(Err(e)) => c.child(quiet(format!("Can't read the backups: {e}"), cx)),
         Some(Ok(None)) => c.child(big("None yet")),
-        Some(Ok(Some(b))) => c.child(big(ago(b.at, hopper::time::now()))).child(quiet(what(b), cx)),
+        Some(Ok(Some(b))) => c.child(big(ago(b.at, hopper::time::now()))).child(quiet(what(b), cx)).children(b.warning.clone().map(|w| quiet(w, cx).text_color(cx.theme().warning))),
     };
     let every = d.every.filter(|_| acts.schedule.is_some());
     c.children(every.map(|m| quiet(schedule_text(m), cx))).child(div().flex_1()).child(
@@ -384,11 +387,11 @@ mod tests {
     fn the_newest_backup_is_named() {
         let v = json!({ "backups": [
             { "at": 100, "size": 1024, "scope": "worlds", "kind": "manual" },
-            { "at": 300, "size": 2048, "scope": "full", "kind": "scheduled" },
+            { "at": 300, "size": 2048, "scope": "full", "kind": "scheduled", "warnings": ["level.dat looks damaged.", "b"] },
             { "at": 200, "size": 512, "scope": "full", "kind": "safety" },
         ]});
         let b = newest(&v).unwrap();
-        assert_eq!(b, Newest { at: 300, size: 2048, full: true, kind: "scheduled".into() });
+        assert_eq!(b, Newest { at: 300, size: 2048, full: true, kind: "scheduled".into(), warning: Some("level.dat looks damaged. (+1 more)".into()) });
         assert!(what(&b).starts_with("Everything · ") && what(&b).ends_with(" · by the schedule"));
         assert!(newest(&json!({ "backups": [] })).is_none());
     }

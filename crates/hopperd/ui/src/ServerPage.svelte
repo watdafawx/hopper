@@ -109,6 +109,9 @@
     ['online-mode', 'Online mode'],
     ['white-list', 'Whitelist'],
   ];
+  // The page's width beside the server list. Measured, not a container query: in older
+  // browsers a container around the page would shift its right-click menus.
+  let pageW = $state(9999);
   let props = $state({});
   // Keys the relay through a VPS sets ("Off · checked by the relay").
   let locked = $state({});
@@ -388,7 +391,7 @@
     <Notice id="srv-restart" tier="choice" icon={RotateCw} title="Restart the server to apply the changes" primary={session.role === 'viewer' ? null : restartBtn} details={restartList} onclose={() => (restartHidden = true)} />
   {/if}
 
-  <div class="withside">
+  <div class="withside" class:narrow={pageW <= 900} class:stack={pageW <= 780} bind:clientWidth={pageW}>
   <nav class="side" aria-label="Server pages">
     {#each GROUPS as [group, list] (group)}
       {#if group}<div class="gh"><span>{group}</span></div>{/if}
@@ -555,7 +558,7 @@
   .cpi:hover { background: var(--raise); color: var(--text); }
   .vlink:hover { color: var(--t-acc); }
   /* The server's pages down the side (desktop's server_nav.rs); icons only where the page is narrow. */
-  .withside { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); container: spage / inline-size; }
+  .withside { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); }
   .page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding-top: 14px; }
   .side { width: 200px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); padding: 8px 10px; }
   .si { display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 10px; border-radius: var(--radius); color: var(--subtle); text-align: left; white-space: nowrap; position: relative; }
@@ -566,13 +569,11 @@
   .si .n { font-size: 11.5px; color: var(--muted); }
   .si .dot { width: 7px; height: 7px; background: var(--red); }
   .gh { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--muted); }
-  @container spage (max-width: 900px) {
-    .side { width: 52px; padding: 8px; }
-    .si { justify-content: center; padding: 0; }
-    .si .lb, .si .n, .gh span { display: none; }
-    .si .dot { position: absolute; top: 5px; right: 5px; }
-    .gh { padding: 0; height: 1px; margin: 6px 0; background: var(--line); }
-  }
+  .withside.narrow .side { width: 52px; padding: 8px; }
+  .withside.narrow .si { justify-content: center; padding: 0; }
+  .withside.narrow .si .lb, .withside.narrow .si .n, .withside.narrow .gh span { display: none; }
+  .withside.narrow .si .dot { position: absolute; top: 5px; right: 5px; }
+  .withside.narrow .gh { padding: 0; height: 1px; margin: 6px 0; background: var(--line); }
   .morewrap { position: relative; }
   .drop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; }
   .menu-item.bad { color: var(--red-text); }
@@ -596,10 +597,8 @@
   /* Stacked: the page scrolls as one column. Without this, .main and .rail
      keep their shrunk flex heights and the console and relay card spill over
      the rail below them. */
-  @container spage (max-width: 780px) {
-    .split { flex-direction: column; overflow-y: auto; }
-    .main { flex: none; min-height: auto; overflow: visible; }
-    .rail { width: auto; flex: none; overflow: visible; }
-    .main :global(.term) { min-height: 60vh; }
-  }
+  .withside.stack .split { flex-direction: column; overflow-y: auto; }
+  .withside.stack .main { flex: none; min-height: auto; overflow: visible; }
+  .withside.stack .rail { width: auto; flex: none; overflow: visible; }
+  .withside.stack .main :global(.term) { min-height: 60vh; }
 </style>
