@@ -68,6 +68,9 @@ struct Fit {
     version: f32,
     compact: bool,
     action: f32,
+    /// Too narrow even so: the versions move under the name, which may
+    /// shrink as far as it has to. The buttons stay on screen.
+    tiny: bool,
 }
 
 impl Fit {
@@ -92,6 +95,8 @@ impl Fit {
             version: if compact { 6.0 } else { version },
             compact,
             action,
+            // A hair under: the side column is sized to leave exactly LEAST.
+            tiny: list < Fit::LEAST - 0.01,
         }
     }
 }
@@ -2951,9 +2956,9 @@ impl SyncPanel {
             .border_color(theme.border.opacity(0.4))
             .child(div().w_6().flex_none())
             .child(div().w(rems(2.)).flex_none())
-            .child(div().flex_1().min_w(rems(NAME_MIN)).child("Mod"))
+            .child(div().flex_1().min_w(rems(if self.fit.tiny { 0. } else { NAME_MIN })).child("Mod"))
             .when_some(self.fit.tags, |r, w| r.child(div().w(rems(w)).flex_none()))
-            .child(div().w(rems(self.fit.version)).flex_none().truncate().child("Server → Pack"))
+            .when(!self.fit.tiny, |r| r.child(div().w(rems(self.fit.version)).flex_none().truncate().child("Server → Pack")))
             .child(div().w(rems(self.fit.action)).flex_none())
     }
 
@@ -3856,8 +3861,9 @@ impl SyncPanel {
                 .child(m.mod_name.clone()),
             cx,
         );
-        let sub = why.clone().unwrap_or_else(|| m.file_name.clone());
         let fit = self.fit;
+        let under = why.clone().unwrap_or_else(|| m.file_name.clone());
+        let under = if fit.tiny { format!("{version} · {under}") } else { under };
         let side_chip = fit.tags.is_some_and(|w| w >= TAGS_SIDE);
         // (icon and words, whether the mod says its side); unknown is a dimmed question mark.
         let side_icon = (!side_chip).then(|| {
@@ -3905,7 +3911,7 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
             .child(
                 v_flex()
                     .flex_1()
-                    .min_w(rems(NAME_MIN))
+                    .min_w(rems(if fit.tiny { 0. } else { NAME_MIN }))
                     .child(
                         h_flex()
                             .min_w_0()
@@ -3926,7 +3932,7 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
                             }),
                     )
                     .child(
-                        widgets::caption(sub, cx)
+                        widgets::caption(under, cx)
                             .text_xs()
                             .truncate()
                             .when(why.is_none(), |c| c.opacity(0.75)),
@@ -3954,14 +3960,14 @@ cx.listener(move |this, e: &ClickEvent, window, cx| {
                     cx,
                 )),
             ))
-            .child(
+            .when(!fit.tiny, |r| r.child(
                 div()
                     .id(id("version"))
                     .w(rems(fit.version))
                     .flex_none()
                     .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(full_version.clone()).build(w, cx))
                     .child(widgets::caption(version, cx).text_xs().truncate()),
-            )
+            ))
             .child(
                 h_flex()
                     .w(rems(fit.action))
@@ -4813,6 +4819,9 @@ mod tests {
         let most = side_most(60.0, 15.0).unwrap();
         assert_eq!(Fit::of(60.0 - most - 3.0, false).version, 6.0);
         assert_eq!(60.0 - most - 3.0, Fit::LEAST);
+        assert!(!Fit::of(60.0 - most - 3.0, false).tiny);
+        // Narrower than that (a mod page beside the tab): the buttons stay.
+        assert!(Fit::of(29.0, true).tiny);
         // A mod page open beside it: no column.
         assert_eq!(side_most(49.0, 15.0), None);
     }
