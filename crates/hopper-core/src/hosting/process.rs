@@ -1327,6 +1327,13 @@ fn reap(g: &mut Shared) {
             // Its last lines first: written before it exited, so they're in
             // the file now, and the stop and its result can depend on them.
             g.read_console();
+            // Nobody is on a server that ended, however it ended: a kill or
+            // crash never says who left.
+            if !g.tracker.players.is_empty() {
+                g.tracker.last_player_activity = Some(SystemTime::now());
+                g.tracker.players.clear();
+                g.tracker.joined.clear();
+            }
             if let Some(began) = g.tracker.halt.began.filter(|_| g.stop_requested) {
                 g.finished = Some((Finished { kind: ProgressKind::Stop, secs: began.elapsed().as_secs() as u32, ago_secs: 0, restarting: g.restarting }, Instant::now()));
             } else {
@@ -1846,7 +1853,10 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(s.state(), ServerState::Crashed(Some(3)));
-        assert_eq!(s.players(), ["Alex"]);
+        // Its last lines were read, and nobody is on a server that ended.
+        assert!(s.console().iter().any(|l| l.contains("Alex joined the game")));
+        assert!(s.players().is_empty());
+        assert!(s.last_player_activity().is_some());
         assert!(s.console().iter().any(|l| l.contains("Done (")));
         assert!(!dir.join(RUN_FILE).exists());
         // Kill on the crashed server: stopped by hand, so no crash restart.
