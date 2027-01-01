@@ -143,12 +143,13 @@ impl Look {
         }
     }
 
-    /// The header's pill, with its detail.
-    pub fn full(&self) -> String {
-        match &self.detail {
-            _ if self.kind == Kind::Unknown => "Checking".into(),
-            Some(d) => format!("{} · {d}", self.label),
-            None => self.label.clone(),
+    /// The header's pill. How far a start is and how long it has been up
+    /// are on the header's second line.
+    pub fn word(&self) -> String {
+        match self.kind {
+            Kind::Unknown => "Checking".into(),
+            k if k.booting() => k.label().into(),
+            _ => self.label.clone(),
         }
     }
 }
@@ -467,7 +468,7 @@ mod tests {
         assert_eq!(k(Some(false), false), Kind::Offline);
         assert_eq!(k(Some(false), true), Kind::Crashed);
         assert_eq!(k(None, false), Kind::Unknown);
-        assert_eq!(look_of(None, None, false, None, false).full(), "Checking");
+        assert_eq!(look_of(None, None, false, None, false).word(), "Checking");
     }
 
     #[test]
@@ -523,10 +524,10 @@ mod tests {
     fn details_stay_out_of_the_word() {
         let up = st(|s| (s.running, s.started) = (true, "up 2h 10m".into()));
         let l = look_of(Some(&up), None, false, None, false);
-        assert_eq!((l.label.as_str(), l.full().as_str()), ("Running", "Running · 2h 10m"));
+        assert_eq!((l.word().as_str(), l.detail.as_deref()), ("Running", Some("2h 10m")));
         let asleep = st(|s| (s.sleep_minutes, s.wakes_on_join) = (10, true));
-        assert_eq!(look_of(Some(&asleep), None, false, None, false).full(), "Sleeping · wakes on join");
-        assert_eq!(look_of(Some(&up), None, false, None, true).full(), "Unreachable");
+        assert_eq!(look_of(Some(&asleep), None, false, None, false).detail.as_deref(), Some("wakes on join"));
+        assert_eq!(look_of(Some(&up), None, false, None, true).word(), "Unreachable");
         assert_eq!(look_of(Some(&up), None, false, Some(PanelAction::Backup), false).label, "Backing up");
     }
 

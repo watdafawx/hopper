@@ -48,8 +48,6 @@ pub enum ControlEvent {
 /// How a server's header draws the control's buttons.
 #[derive(Default)]
 pub struct Buttons {
-    /// The one-row header inside an instance: small buttons.
-    pub small: bool,
     /// Restart and Stop without their words (named on hover).
     pub icons: bool,
     /// Another way to start, behind the Start button's ▾.
@@ -796,8 +794,7 @@ impl ServerControl {
     /// start or stop under way, or what's wrong with the panel, goes before
     /// them.
     pub fn controls(&self, how: Buttons, cx: &mut Context<Self>) -> AnyElement {
-        let Buttons { small, icons, start } = how;
-        let size = move |b: Button| if small { b.small() } else { b };
+        let Buttons { icons, start } = how;
         let pname = self.panel_name(cx);
         // One line, cut short in a narrow header (beside a mod's page); the
         // whole of it on hover.
@@ -823,7 +820,7 @@ impl ServerControl {
             }
             (Some(Err(e)), _) => {
                 cant = Some(format!("Can't reach {pname}"));
-                lead = Some(self.unreachable(e, small, icons, cx));
+                lead = Some(self.unreachable(e, icons, cx));
             }
             (Some(Ok(_)), None) => {
                 cant = Some(format!("{pname} doesn't have this server"));
@@ -833,7 +830,8 @@ impl ServerControl {
                 // Icon-only header: no room for the note (the tooltip says
                 // it), and a squeezed button would draw over Folder/History.
                 let button = div().flex_none().child(
-                    size(Button::new("panel-unmatched"))
+                    Button::new("panel-unmatched")
+                        .small()
                         .outline()
                         .icon(IconName::Settings)
                         .when(!icons, |b| b.label("Panel settings"))
@@ -856,7 +854,7 @@ impl ServerControl {
             _ => {
                 if let Some(Err(e)) = &self.stats {
                     cant = Some(format!("Can't reach {pname}"));
-                    lead = Some(self.unreachable(e, small, icons, cx));
+                    lead = Some(self.unreachable(e, icons, cx));
                 }
             }
         }
@@ -868,12 +866,8 @@ impl ServerControl {
         power.stops |= stats.is_none() && self.root.as_ref().is_some_and(|r| server_state::was_up(r, cx));
         if let Some(p) = progress {
             // A width of its own, so nothing jumps as the words change.
-            let w = match (icons, small) {
-                (true, _) => 9.,
-                (false, true) => 12.,
-                (false, false) => 16.,
-            };
-            lead = Some(h_flex().w(rems(w)).flex_none().child(crate::server_progress::block("srv-progress", p, small, cx)).into_any_element());
+            let w = if icons { 9. } else { 12. };
+            lead = Some(h_flex().w(rems(w)).flex_none().child(crate::server_progress::block("srv-progress", p, true, cx)).into_any_element());
         }
 
         let kill_tip = "End Java now. Changes since the last save are lost.";
@@ -884,7 +878,8 @@ impl ServerControl {
                 None if action == PanelAction::Kill => Some(kill_tip.into()),
                 None => icons.then(|| action.label().into()),
             };
-            size(Button::new(id))
+            Button::new(id)
+                .small()
                 .outline()
                 .icon(icon)
                 .when(!icons, |b| b.label(action.label()))
@@ -897,19 +892,16 @@ impl ServerControl {
         let restart = button("panel-restart", IconName::RotateCcw, PanelAction::Restart, &power.restart, cx);
         // Start and Stop share one slot of a set width, so nothing moves as
         // the server goes up and down (the ▾ has its room either way).
-        let tail = if small { 1.5 } else { 2. };
-        let slot = match (icons, small) {
-            (true, _) => tail,
-            (false, true) => 5.,
-            (false, false) => 6.,
-        } + if start.is_some() { tail } else { 0. };
+        let tail = 1.5;
+        let slot = if icons { tail } else { 5. } + if start.is_some() { tail } else { 0. };
         let main: AnyElement = if power.stops {
             button("panel-stop", IconName::Square, PanelAction::Stop, &power.main, cx).w_full().into_any_element()
         } else {
             // The page's main action, green like Play. It never asks: what
             // else could be done first is behind its ▾.
             let off = power.main.clone();
-            let lead = size(Button::new("panel-start"))
+            let lead = Button::new("panel-start")
+                .small()
                 .success()
                 .icon(IconName::Play)
                 .when(!icons, |b| b.label("Start"))
@@ -919,8 +911,7 @@ impl ServerControl {
                 .on_click(cx.listener(|this, _, window, cx| this.request(PanelAction::Start, window, cx)));
             let el = match start.filter(|_| off.is_none()) {
                 Some(more) => {
-                    let size = if small { gpui_kit::component::Size::Small } else { gpui_kit::component::Size::Medium };
-                    widgets::split_menu(widgets::split_lead(lead).w(rems(slot - tail)), "panel-start-more", size, "Other ways to start", move |menu, _, _| {
+                    widgets::split_menu(widgets::split_lead(lead).w(rems(slot - tail)), "panel-start-more", gpui_kit::component::Size::Small, "Other ways to start", move |menu, _, _| {
                         menu.item(more.clone().item())
                     })
                     .into_any_element()
@@ -1117,9 +1108,9 @@ impl ServerControl {
     }
 
     /// "Can't reach <panel>": what failed, when it last answered, a Retry
-    /// and the way to the panel's settings. `small`: one line, the rest on
-    /// hover. `icons`: Retry alone.
-    fn unreachable(&self, err: &str, small: bool, icons: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// and the way to the panel's settings; the rest on hover. `icons`: Retry
+    /// alone.
+    fn unreachable(&self, err: &str, icons: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let pname = self.panel_name(cx);
         let last = self.seen.map(|t| {
@@ -1166,7 +1157,6 @@ impl ServerControl {
             .id("panel-error")
             .gap_1()
             .child(line)
-            .when(!small, |c| c.child(widgets::caption(why, &*cx).text_xs().max_w(rems(32.))))
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .into_any_element()
     }
@@ -3033,7 +3023,7 @@ fn still_about(asked: &(Option<PathBuf>, Option<String>), root: &Option<PathBuf>
 }
 
 /// "8G" / "8192M" (as -Xmx writes it) as "8 GB" / "8192 MB".
-fn heap_text(xmx: &str) -> String {
+pub(crate) fn heap_text(xmx: &str) -> String {
     let x = xmx.trim();
     match x.char_indices().last() {
         Some((i, c)) if c.is_ascii_alphabetic() => format!("{} {}B", &x[..i], c.to_ascii_uppercase()),

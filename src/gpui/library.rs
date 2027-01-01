@@ -33,16 +33,6 @@ use std::time::{Duration, Instant};
 /// How long the tab underline and the hero's height take to move.
 const MOTION: Duration = Duration::from_millis(300);
 
-/// How many figures fit the hero beside the title, by the detail area's
-/// width in rem (the servers page uses the same).
-pub(crate) fn hero_room(w: f32) -> usize {
-    match w {
-        w if w >= 80.0 => 3,
-        w if w >= 64.0 => 2,
-        _ => 0,
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InstTab {
     Overview,
@@ -303,6 +293,10 @@ use crate::widgets::PAGE_MIN;
 /// at its widest). The pack update in the facts line shortens by that line's
 /// room (`version_chip`).
 const HEADER_FIT_MAX: usize = 3;
+/// The page's width (rem) from which the tab row has the pack's name beside
+/// its picture, and the word on Play, while a server has the header.
+const ROW_NAME: f32 = 64.;
+const ROW_PLAY_WORD: f32 = 48.;
 /// The least height (rem) a tab's content gets under the header; below it
 /// the page scrolls instead of squeezing the list to nothing.
 const DETAIL_CONTENT_MIN: f32 = 16.0;
@@ -2576,21 +2570,30 @@ impl LibraryView {
     }
 
     fn header(&self, inst: &Instance, cx: &mut Context<Self>) -> AnyElement {
+        // How far the header has given way to a narrow page (HEADER_FIT_MAX).
+        let lv = self.hero_actions.level();
+        let (actions, key) = self.pack_actions(inst, lv, cx);
+        let icon = self.pack_icon(inst, cx);
+        self.hero(inst, icon, actions, key, cx)
+    }
+
+    fn pack_icon(&self, inst: &Instance, cx: &App) -> Option<PathBuf> {
+        inst.icon.as_deref().and_then(|u| self.store.read(cx).image(u)).map(Path::to_path_buf)
+    }
+
+    /// The pack's History, ⋯ and Play, at the header's level `lv`, and a key
+    /// for what they show. While a server has the header they are in the tab
+    /// row, and History is in ⋯.
+    fn pack_actions(&self, inst: &Instance, lv: usize, cx: &mut Context<Self>) -> (Div, u64) {
         let store = self.store.read(cx);
         let playing = store.running(&inst.root).is_some();
-        let icon = inst
-            .icon
-            .as_deref()
-            .and_then(|u| store.image(u))
-            .map(Path::to_path_buf);
         let root = inst.root.clone();
         let (r_play, r_more) = (root.clone(), root.clone());
         let busy = store.is_busy(&root);
         let starting = store.is_launching(&root);
-        // How far the header has given way to a narrow page (HEADER_FIT_MAX).
-        let lv = self.hero_actions.level();
         // Folder and the pack's page are always in ⋯; Settings is a tab.
-        let fold = HeaderFold { folder: true, settings: false, history: lv >= 3 };
+        let merged = self.server_shown(inst, cx);
+        let fold = HeaderFold { folder: true, settings: false, history: merged || lv >= 3 };
         let mut key_parts: Vec<String> = Vec::new();
         let view = cx.entity();
 
@@ -2646,7 +2649,41 @@ impl LibraryView {
             .child(play);
         key_parts.push(format!("{playing}{starting}{busy}"));
         let key = widgets::fit_key(key_parts.iter().map(|s| s.as_str()));
-        self.hero(inst, icon, actions, key, cx)
+        (actions, key)
+    }
+
+    /// A server's page is open under the tab row. The server has the header
+    /// then; the pack's name and Play are in the tab row.
+    fn server_shown(&self, inst: &Instance, cx: &App) -> bool {
+        self.tab == InstTab::Server && !self.store.read(cx).servers_of(&inst.root).is_empty()
+    }
+
+    /// The pack in the tab row's two ends, while a server has the header: its
+    /// picture and name, and its chips that need the player, ⋯ and Play.
+    fn row_ends(&self, inst: &Instance, cx: &mut Context<Self>) -> (AnyElement, AnyElement) {
+        let icon = self.pack_icon(inst, cx);
+        let (actions, _) = self.pack_actions(inst, if self.detail_w >= ROW_PLAY_WORD { 1 } else { 2 }, cx);
+        let name: SharedString = inst.name.clone().into();
+        let words = self.detail_w >= ROW_NAME;
+        let lead = h_flex()
+            .id("row-pack")
+            .flex_none()
+            .gap_2()
+            .pr_3()
+            .mr_2()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(widgets::thumb(icon.as_deref(), rems(1.75), cx))
+            .when(words, |r| r.child(div().max_w(rems(14.)).truncate().text_sm().font_semibold().child(name.clone())))
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(name.clone()).build(w, cx))
+            .into_any_element();
+        let chips: Vec<AnyElement> = self
+            .sync_chips
+            .iter()
+            .filter(|c| c.look.fixed)
+            .map(|c| crate::sync_chip::render(c, hopper::syncchip::Form::Icon, cx))
+            .collect();
+        (lead, h_flex().flex_none().gap_2().pl_2().children(chips).child(actions).into_any_element())
     }
 
     /// On Overview, the pack's page facts the banner shows in place of the
@@ -3104,6 +3141,10 @@ impl LibraryView {
     /// report where they were laid out; the underline is placed from that
     /// (one frame late the very first time).
     fn tabs(&self, inst: &Instance, dialog: bool, cx: &mut Context<Self>) -> AnyElement {
+        let ends = self.server_shown(inst, cx).then(|| self.row_ends(inst, cx));
+        // The pack's name and Play beside the tabs take room from them.
+        self.tabs_fit.context(ends.is_some() as u64);
+        let (lead, tail) = ends.unzip();
         let logs_shown = self.logs_shown(cx);
         // Looked at, the dot keeps its room so the tabs after it don't move.
         let news = self.logs_news(inst, cx).map(|(key, color)| {
@@ -3256,6 +3297,7 @@ impl LibraryView {
             .px_6()
             .border_b_1()
             .border_color(theme.border)
+            .children(lead)
             .child(
                 div()
                     .flex_1()
@@ -3278,6 +3320,7 @@ impl LibraryView {
                         cx.entity_id(),
                     )),
             )
+            .children(tail)
             .into_any_element()
     }
 
@@ -3464,7 +3507,7 @@ impl LibraryView {
                 return v_flex()
                     .size_full()
                     .child(self.server_strip(&root, cx))
-                    .child(div().flex_1().min_h_0().pt_3().child(cached(self.page.clone())))
+                    .child(div().flex_1().min_h_0().child(cached(self.page.clone())))
                     .into_any_element();
             }
         }
@@ -3789,10 +3832,15 @@ impl LibraryView {
         .into_iter()
         .filter_map(|c| crate::sync_chip::settled(c, window, cx))
         .collect();
-        let header = self.header(&inst, cx);
+        let header = (!self.server_shown(&inst, cx)).then(|| {
+            let header = self.header(&inst, cx);
+            widgets::enter(id("detail", &inst.root), div().flex_none().child(header))
+        });
         let tabs = self.tabs(&inst, window.has_active_dialog(cx), cx);
         let sub_tabs = self.sub_tabs(&inst, window, cx);
         let body = self.tab_body(&inst, window, cx);
+        // The server's header starts right under the tab row.
+        let server = self.server_shown(&inst, cx);
         let anim = format!("{}:{}", inst.root.display(), self.tab.label());
         // The page scrolls when the header, tabs and notices leave the tab
         // less than DETAIL_CONTENT_MIN (zoom 200 in a small window): a flex
@@ -3811,17 +3859,14 @@ impl LibraryView {
                         v_flex()
                             .w_full()
                             .min_h_full()
-                            .child(widgets::enter(
-                                id("detail", &inst.root),
-                                div().flex_none().child(header),
-                            ))
+                            .children(header)
                             .child(tabs)
                             .children(sub_tabs)
                             .child(
                                 h_flex()
                                     .flex_1()
                                     .min_h(rems(DETAIL_CONTENT_MIN))
-                                    .pt_3()
+                                    .when(!server, |r| r.pt_3())
                                     .child(widgets::enter(
                                         ElementId::Name(anim.into()),
                                         div().flex_1().min_w_0().size_full().child(body),

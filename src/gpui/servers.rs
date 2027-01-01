@@ -48,42 +48,27 @@ fn loader_note(server: Option<&str>, pack: &str) -> &'static str {
     }
 }
 
-/// What a server's header gives up for room, one a level (`widgets::Fit`).
+/// What the actions of a server's header give up for room, one a level
+/// (`widgets::Fit`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     /// How the panel is reached, after "Open in browser".
     Via,
     /// The word on Open in browser / Folder.
     OpenWord,
-    /// The address (the one-row header; the big one has a facts line).
-    Address,
     /// The word "History" (its count stays).
     HistoryWord,
-    /// The chips say it in short.
-    ChipWords,
-    /// The words on Restart and Stop.
-    ControlWords,
     /// History and Open move into ⋯.
     Fold,
-    /// The chips are icons.
-    ChipIcons,
+    /// The words on Kill, Restart and Stop.
+    ControlWords,
 }
 
-const PAGE_STEPS: &[Step] = &[Step::Via, Step::OpenWord, Step::HistoryWord, Step::ControlWords, Step::Fold];
-const ROW_STEPS: &[Step] = &[
-    Step::Via,
-    Step::OpenWord,
-    Step::Address,
-    Step::ChipWords,
-    Step::HistoryWord,
-    Step::ControlWords,
-    Step::Fold,
-    Step::ChipIcons,
-];
+const STEPS: [Step; 5] = [Step::Via, Step::OpenWord, Step::HistoryWord, Step::Fold, Step::ControlWords];
 
-/// Whether a header of these `steps` still shows `step` at `level`.
-fn keeps(steps: &[Step], level: usize, step: Step) -> bool {
-    steps.iter().position(|s| *s == step).is_none_or(|i| i >= level)
+/// Whether the header still shows `step` at `level`.
+fn keeps(level: usize, step: Step) -> bool {
+    STEPS.iter().position(|s| *s == step).is_none_or(|i| i >= level)
 }
 
 /// Small signal bars for a server that answers, with its ping on hover
@@ -1235,19 +1220,15 @@ pub struct ServersView {
     /// Each server's server-icon.png on this PC, by root: (the panel's
     /// stamp for it, the file once there).
     icons: HashMap<PathBuf, (Option<u64>, Option<PathBuf>)>,
-    /// Header art blurred for its backdrop, by art path.
-    blurs: HashMap<PathBuf, Option<PathBuf>>,
     /// Each server's server pack record as of the store's `server_rev`,
     /// for the version the header names (`None` while it's read).
     pack_markers: std::cell::RefCell<HashMap<PathBuf, (u64, Option<Option<hopper::server_pack_update::Marker>>)>>,
     /// The detail area's width in rem, for the header's figures.
     detail_w: f32,
-    /// The header's pills and actions, and the tab bar, fitted to the room
-    /// the page has (see `widgets::Fit`).
-    hero_pills: widgets::Fit,
-    hero_actions: widgets::Fit,
-    /// The figures box over the header actions (`hero::HeroFit::stats`).
-    hero_stats: widgets::Fit,
+    /// The header's name and chips, its actions, and the tab bar, fitted to
+    /// the room the page has (see `widgets::Fit`).
+    head_name: widgets::Fit,
+    head_actions: widgets::Fit,
     tabs_fit: widgets::Fit,
     _subscriptions: Vec<Subscription>,
 }
@@ -1531,12 +1512,10 @@ impl ServersView {
             sync_away: false,
             pack_open: false,
             icons: HashMap::new(),
-            blurs: HashMap::new(),
             pack_markers: Default::default(),
             detail_w: 80.0,
-            hero_pills: Default::default(),
-            hero_actions: Default::default(),
-            hero_stats: Default::default(),
+            head_name: Default::default(),
+            head_actions: Default::default(),
             tabs_fit: Default::default(),
             _subscriptions: subs,
         };
@@ -2000,32 +1979,6 @@ impl ServersView {
                 }
             })
             .ok();
-        })
-        .detach();
-    }
-
-    /// Starts blurring `art` for the header's backdrop, once.
-    fn want_blur(&mut self, art: &std::path::Path, cx: &mut Context<Self>) {
-        if self.blurs.contains_key(art) {
-            return;
-        }
-        let art = art.to_path_buf();
-        self.blurs.insert(art.clone(), None);
-        cx.spawn(async move |this, cx| {
-            let src = art.clone();
-            match cx.background_spawn(async move {
-                crate::hero_drift::prepare(&src);
-                hopper::imgcache::blurred(&src)
-            }).await {
-                Ok(p) => {
-                    this.update(cx, |this, cx| {
-                        this.blurs.insert(art, Some(p));
-                        cx.notify();
-                    })
-                    .ok();
-                }
-                Err(e) => log::debug!("blur {}: {e:#}", art.display()),
-            }
         })
         .detach();
     }
@@ -2616,7 +2569,7 @@ impl ServersView {
             can_ping.then_some("Click to ping it again")
         };
         let tip: SharedString = state_tip(manager, also, ping.as_deref(), click).into();
-        let state = widgets::pill(look.full(), light, true)
+        let state = widgets::pill(look.word(), light, true)
             .id("server-state")
             .when(!tip.is_empty(), |d| {
                 d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
@@ -2638,14 +2591,6 @@ impl ServersView {
                 None => d,
             })
             .into_any_element();
-        let fact_texts: Vec<String> = [
-            minecraft.as_ref().map(|v| format!("Minecraft {v}")),
-            loader_label.as_ref().map(|l| l.to_string()),
-            pack_version.as_ref().map(|v| format!("v{v}")),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
         // Both open Settings on the version, as in the web panel.
         let version_fact = |id: &'static str, fact: Div, cx: &mut Context<Self>| {
             let fg = theme.foreground;
@@ -2655,77 +2600,52 @@ impl ServersView {
                 .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change Minecraft or loader version").build(window, cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_page("version", window, cx)))
         };
-        let facts = crate::hero::facts_row(cx)
-            .when_some(minecraft, |r, v| {
-                r.child(version_fact("server-minecraft", crate::hero::fact(IconName::Box, theme.success, format!("Minecraft {v}")), cx))
-            })
-            .when_some(loader_label, |r, l| r.child(version_fact("server-loader", crate::hero::fact(IconName::Blocks, theme.warning, l), cx)))
-            .when_some(pack_version, |r, v| {
-                let v = if v.starts_with(|c: char| c.is_ascii_digit()) { format!("v{v}") } else { v };
-                // Opens the pack's versions and changelogs for this server,
-                // as the instance header's version does.
-                let (store, server, fg) = (self.store.clone(), s.clone(), theme.foreground);
-                r.child(
-                    crate::hero::fact(IconName::Tag, theme.info, v)
-                        .id("server-pack-version")
-                        .when(pack_id != 0, |d| {
-                            d.clickable(cx)
-                                .hover(move |s| s.text_color(fg))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::component::tooltip::Tooltip::new("Pack versions and changelogs").build(window, cx)
-                                })
-                                .on_click(move |_, window, cx| {
-                                    crate::versions::open_server(store.clone(), server.clone(), window, cx)
-                                })
-                        }),
-                )
-            })
-            .when_some(addresses.first().cloned(), |r, a| r.child(crate::hero::soft_fact(IconName::Globe, a, cx)));
-        let motd = s.properties.get("motd").and_then(|m| motd_line(m, cx)).map(|m| m.text_sm().into_any_element());
-        // Figures: live ones while it runs, what it's set to while not.
-        let live = pstats.as_ref().filter(|p| p.running && !p.starting);
-        let mut stats: Vec<(String, String)> = Vec::new();
-        match live {
-            Some(p) => {
-                stats.push((format!("{}/{}", p.online, p.max), "Players".into()));
-                if let Some(t) = p.tps {
-                    stats.push((t.text(), "TPS".into()));
-                }
-                if !p.mem.is_empty() {
-                    stats.push((p.mem.clone(), "Memory".into()));
-                }
-            }
-            None => {
-                if let Some(m) = s.properties.get("max-players").filter(|m| !m.trim().is_empty()) {
-                    stats.push((m.trim().to_string(), "Slots".into()));
-                }
-                if !remote && matches!(self.mods.get(&s.root), Some(Some(Ok(_)))) {
-                    stats.push((n_jars.to_string(), "Mods".into()));
-                }
-                if let Some(m) = &s.max_memory {
-                    stats.push((m.clone(), "Max memory".into()));
-                }
-            }
+        let mut facts: Vec<crate::server_head::Fact> = Vec::new();
+        let mut add = |rank: u8, text: String, el: AnyElement| facts.push(crate::server_head::Fact { rank, text, el });
+        if let Some(a) = addresses.first() {
+            add(0, a.clone(), crate::hero::soft_fact(IconName::Globe, a.clone(), cx).flex_shrink(1.).into_any_element());
         }
-        stats.truncate(crate::library::hero_room(self.detail_w));
-        let blur = art.as_ref().and_then(|a| self.blurs.get(a).cloned().flatten());
+        if let Some(v) = minecraft {
+            let t = format!("Minecraft {v}");
+            add(3, t.clone(), version_fact("server-minecraft", crate::hero::fact(IconName::Box, theme.success, t), cx).into_any_element());
+        }
+        if let Some(l) = loader_label {
+            add(2, l.clone(), version_fact("server-loader", crate::hero::fact(IconName::Blocks, theme.warning, l), cx).into_any_element());
+        }
+        if let Some(v) = pack_version {
+            let v = if v.starts_with(|c: char| c.is_ascii_digit()) { format!("v{v}") } else { v };
+            // Opens the pack's versions and changelogs for this server,
+            // as the instance header's version does.
+            let (store, server, fg) = (self.store.clone(), s.clone(), theme.foreground);
+            let el = crate::hero::fact(IconName::Tag, theme.info, v.clone()).id("server-pack-version").when(pack_id != 0, |d| {
+                d.clickable(cx)
+                    .hover(move |s| s.text_color(fg))
+                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Pack versions and changelogs").build(window, cx))
+                    .on_click(move |_, window, cx| crate::versions::open_server(store.clone(), server.clone(), window, cx))
+            });
+            add(4, v, el.into_any_element());
+        }
+        if let Some(m) = s.max_memory.as_deref().filter(|m| !m.trim().is_empty()) {
+            let t = format!("{} memory", crate::server_control::heap_text(m));
+            add(5, t.clone(), crate::hero::soft_fact(IconName::MemoryStick, t, cx).into_any_element());
+        }
+        // The pill's word alone is in the pill, so its width hardly moves.
+        if let Some(d) = &look.detail {
+            let t = if look.kind == Kind::Running { format!("Up {d}") } else { d.clone() };
+            add(1, t.clone(), crate::hero::soft_fact(IconName::Clock, t, cx).into_any_element());
+        }
         // The actions, the main one last at the far right, as on an instance.
-        let steps = if self.embedded { ROW_STEPS } else { PAGE_STEPS };
-        let lv = self.hero_actions.level();
-        let keep = |s: Step| keeps(steps, lv, s);
-        // Past the last level nothing gets smaller: the row wraps.
-        let last = lv > steps.len();
-        let small = self.embedded;
+        // Their room never depends on what the server is doing, so they stay
+        // where they are while it starts and stops (`server_head`).
+        let lv = self.head_actions.level();
+        let keep = |s: Step| keeps(lv, s);
         // How this PC reaches the panel, as the panel sees it (the web
         // panel's status bar says the same).
         let via = pstats.as_ref().and_then(|p| p.via).filter(|_| remote);
         let (word, open_icon) = if remote { ("Open in browser", IconName::ExternalLink) } else { ("Folder", IconName::FolderOpen) };
         let history = self.history_button(cx);
         let mut folded: Vec<crate::server_control::MenuAction> = Vec::new();
-        let mut actions = h_flex()
-            // The status note gives way first (cut short, whole on hover).
-            .map(|r| if last { r.flex_shrink(1.).min_w_0().flex_wrap().justify_end() } else { r.flex_none().flex_nowrap() })
-            .gap_2();
+        let mut actions = h_flex().flex_none().gap_2();
         if keep(Step::Fold) {
             if let Some(h) = &history {
                 h.update(cx, |b, cx| b.set_labeled(keep(Step::HistoryWord), cx));
@@ -2762,7 +2682,7 @@ impl ServersView {
             });
             let open = Button::new("open-server")
                 .outline()
-                .map(|b| if small { b.small() } else { b })
+                .small()
                 .icon(open_icon)
                 .map(|b| match (keep(Step::OpenWord), shown, how) {
                     (true, Some(v), Some(how)) => b
@@ -2774,90 +2694,42 @@ impl ServersView {
                     (false, ..) => b.tooltip(word),
                 })
                 .on_click(move |_, _, _| crate::store::open_path(&root));
-            // flex_none: only the status note may shrink; a squeezed button
-            // would draw over its neighbour.
-            actions = actions.child(div().flex_none().child(open));
+            actions = actions.child(open);
         }
         let start = self.sync.update(cx, |p, cx| if p.server() == Some(s.root.as_path()) { p.start_first(cx) } else { None });
         let split = start.is_some();
-        let buttons = crate::server_control::Buttons { small, icons: !keep(Step::ControlWords), start };
+        let buttons = crate::server_control::Buttons { icons: !keep(Step::ControlWords), start };
         actions = actions.child(self.control.update(cx, |c, cx| c.controls(buttons, cx)));
-        let actions_key = [format!("{word}{via:?}{split}{}", look.full())];
-        let header = if self.embedded {
-            let chip_form = if !keep(Step::ChipIcons) {
-                hopper::syncchip::Form::Icon
-            } else if !keep(Step::ChipWords) {
-                hopper::syncchip::Form::Short
-            } else {
-                hopper::syncchip::Form::Full
-            };
-            let address = addresses.first().cloned().filter(|_| keep(Step::Address));
-            let key = widgets::fit_key(
-                actions_key
-                    .iter()
-                    .map(|s| s.as_str())
-                    .chain([s.name.as_str(), addresses.first().map_or("", |a| a.as_str())])
-                    .chain(chips.iter().flat_map(|c| [c.look.label.as_str(), c.look.short.as_str()])),
-            );
-            let row = h_flex()
-                .flex_grow(1.)
-                .gap_2()
-                .map(|r| if last { r.min_w_0().flex_wrap() } else { r })
-                .child(server_thumb(art.as_deref(), &s.name, rems(1.5), None, cx))
-                .child(
-                    div()
-                        .max_w(rems(18.))
-                        .map(|d| if last { d.flex_shrink(1.).min_w(rems(4.)) } else { d.flex_none() })
-                        .truncate()
-                        .font_semibold()
-                        .child(s.name.clone()),
-                )
-                .child(state)
-                .children(chips.iter().map(|c| crate::sync_chip::render(c, chip_form, cx)))
-                .children(address.map(|a| crate::hero::soft_fact(IconName::Globe, a, cx).flex_none().text_sm()))
-                .child(div().flex_1())
-                .child(actions);
-            div()
-                .flex_none()
-                .px_6()
-                .pb_1()
-                .child(self.hero_actions.wrap("server-row-fit", row, steps.len() + 1, key, cx.entity_id()))
+        let actions_key = widgets::fit_key([word, via.unwrap_or(""), if split { "split" } else { "" }]);
+        let thumb = server_thumb(art.as_deref(), &s.name, rems(2.75), None, cx);
+        let thumb = if crate::icon_pick::server_can_change(self.store.read(cx), &s.root) {
+            let (store, root) = (self.store.clone(), s.root.clone());
+            thumb
+                .id("server-art")
+                .clickable(cx)
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Change icon").build(window, cx))
+                .on_click(move |_, window, cx| crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx))
                 .into_any_element()
         } else {
-            crate::hero::render(
-                crate::hero::Hero {
-                    change_art: crate::icon_pick::server_can_change(self.store.read(cx), &s.root).then(|| {
-                        let (store, root) = (self.store.clone(), s.root.clone());
-                        Box::new(move |window: &mut Window, cx: &mut App| crate::icon_pick::open_server_of(store.clone(), root.clone(), window, cx))
-                            as Box<dyn Fn(&mut Window, &mut App)>
-                    }),
-                    title_el: None,
-                    art,
-                    blur,
-                    no_art: letter_tile(&s.name, rems(2.25)).into_any_element(),
-                    pills: vec![state],
-                    chips,
-                    title: s.name.clone().into(),
-                    facts,
-                    summary: motd,
-                    stats,
-                    actions,
-                    inline_actions: false,
-                    title_extra: None,
-                    fit: Some(crate::hero::HeroFit {
-                        pills: self.hero_pills.clone(),
-                        pill_names: vec![look.full().into()],
-                        actions: self.hero_actions.clone(),
-                        stats: self.hero_stats.clone(),
-                        actions_max: steps.len(),
-                        actions_key: widgets::fit_key(actions_key.iter().map(|s| s.as_str())),
-                        facts: fact_texts,
-                        view: cx.entity_id(),
-                    }),
-                },
-                cx,
-            )
+            thumb.into_any_element()
         };
+        let header = crate::server_head::render(
+            crate::server_head::Head {
+                thumb,
+                name: s.name.clone().into(),
+                state,
+                state_text: look.word(),
+                chips,
+                actions: actions.into_any_element(),
+                actions_max: STEPS.len(),
+                actions_key,
+                line: crate::server_head::facts(facts, self.detail_w, cx),
+                fit_name: self.head_name.clone(),
+                fit_actions: self.head_actions.clone(),
+                view: cx.entity_id(),
+            },
+            cx,
+        );
         // At least SERVER_BODY_MIN tall: under it the page scrolls instead of
         // squeezing the tab's list to nothing (zoom 200 in a small window).
         let tabs = {
@@ -3061,6 +2933,7 @@ impl ServersView {
                         .children(rcon)
                         .children(cards)
                         .children(relay)
+                        .children(s.properties.get("motd").and_then(|m| motd_line(m, cx)).map(|m| m.text_sm()))
                         .child(div().text_sm().child(info))
                         .children(players)
                         .children(pack)
@@ -3384,9 +3257,6 @@ impl Render for ServersView {
         // frame, so they keep up with a dragged edge.
         widgets::set_page_room(f32::from(window.rem_size()) * room);
         let arts = self.arts(cx);
-        if let Some(a) = self.picked.as_ref().and_then(|p| arts.get(p)).cloned() {
-            self.want_blur(&a, cx);
-        }
         let list = server_list(
             "servers-list",
             &self.store,
@@ -3469,7 +3339,7 @@ impl Render for ServersView {
 #[cfg(test)]
 mod tests {
     // Named, not `super::*`: that would bring GPUI's `test` macro in over the std one.
-    use super::{PAGE_STEPS, ROW_STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_MODS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, docks_on, keeps, loader_note, state_tip, tab_name, tabs_for};
+    use super::{STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_MODS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, docks_on, keeps, loader_note, state_tip, tab_name, tabs_for};
 
     #[test]
     fn tabs_keep_one_order_whatever_the_server_can_do() {
@@ -3498,16 +3368,11 @@ mod tests {
 
     #[test]
     fn a_header_gives_up_one_thing_a_level() {
-        for steps in [PAGE_STEPS, ROW_STEPS] {
-            assert!(steps.iter().all(|s| keeps(steps, 0, *s)));
-            for lv in 0..=steps.len() + 1 {
-                assert_eq!(steps.iter().filter(|s| !keeps(steps, lv, **s)).count(), lv.min(steps.len()));
-            }
+        for lv in 0..=STEPS.len() + 1 {
+            assert_eq!(STEPS.iter().filter(|s| !keeps(lv, **s)).count(), lv.min(STEPS.len()));
         }
-        // The word "History" outlives the one on Open in browser, and what
-        // the big header never drops it keeps.
-        assert!(keeps(PAGE_STEPS, 2, Step::HistoryWord) && !keeps(PAGE_STEPS, 2, Step::OpenWord));
-        assert!(keeps(PAGE_STEPS, 99, Step::Address));
+        // The words on Kill, Restart and Stop go last.
+        assert!(keeps(STEPS.len() - 1, Step::ControlWords) && !keeps(STEPS.len() - 1, Step::Fold));
     }
 
     #[test]
