@@ -503,7 +503,8 @@
                 {#if open}<ChevronDown size={15} class="chev" />{:else}<ChevronRight size={15} class="chev" />{/if}
                 <div class="nmw">
                   <div class="ell nm">{title(b)}{#if isZip(b)} <span class="chip" title="Made by an older Hopper Server: a full zip">zip</span>{/if}</div>
-                  <div class="tiny muted ell">{#if warn}<span class="waits">{warningLine(b.warnings)}</span> · {/if}<span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
+                  <div class="tiny muted"><span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
+                  {#if warn}<div class="tiny waits">{warningLine(b.warnings)}</div>{/if}
                 </div>
                 {#if warn}
                   <span class="chip wait" title={b.warnings.join('\n')}><AlertTriangle size={11} />Warning</span>
@@ -761,6 +762,9 @@
   /* The shared loading row, at a backup card's height. */
   .skel { height: 56px; padding: 0 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
   .nmw { flex: 1 1 9rem; min-width: 0; }
+  /* Its date, files and size wrap before they are cut; the buttons drop under
+     the name once it gets narrower than this. */
+  .bk .nmw { flex-basis: 15rem; overflow-wrap: anywhere; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .pad { padding: 10px 0; }
   .grow { flex: 1; }

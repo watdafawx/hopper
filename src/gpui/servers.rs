@@ -2776,7 +2776,8 @@ impl ServersView {
             .h_full()
             .min_w_0()
             .px_6()
-            .pt_4()
+            // Split pages: their divider runs up to the header's line.
+            .when(!matches!(self.tab, TAB_SYNC | TAB_CONFIGS), |c| c.pt_4())
             .pb_5()
             .gap_3()
             .when(self.tab == TAB_BACKUPS, |c| {

@@ -268,11 +268,12 @@ fn crash_card(d: &OverviewData, acts: &Acts, cx: &App) -> Div {
         Some(Ok(l)) => l,
     };
     c.children(list.iter().enumerate().map(|(i, r)| {
+        // The mod it blames, and how sure Hopper is, as the crash list's rows.
         let title = match r.verdict.as_deref() {
             Some(v) => hopper::crashgroup::row_verdict(v).title,
             None => "Crash report".to_string(),
         };
-        let when = crate::log_files::when(r.modified);
+        let when = [Some(crate::log_files::when(r.modified)), r.context.clone(), crate::crash_list::sure_text(r)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let (see, rel) = (acts.see.clone(), r.rel.clone());
         h_flex()
             .gap_3()
@@ -284,10 +285,7 @@ fn crash_card(d: &OverviewData, acts: &Acts, cx: &App) -> Div {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().font_medium().truncate().child(title))
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(match &r.context {
-                        Some(t) => format!("{when} · {t}"),
-                        None => when,
-                    })),
+                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(when)),
             )
             .child(
                 Button::new(("overview-see-crash", i))

@@ -1250,12 +1250,11 @@ pub fn fit_tabs_counted(
 }
 
 /// How far a tab row that folds into a "More" menu has collapsed, from the
-/// level [`Fit`] picked (`TabLevel::at(level, n_tabs)`). The order follows
+/// level [`Fit`] picked. The order follows
 /// the page's rule for a row that runs out of room: labels first (only the
 /// open tab keeps its words, the rest are icons with a tooltip), then tabs
 /// fold into "More" from the end, and last the open tab and "More" shrink
-/// to icons. Both the instance page's bar and the server page's use it, so
-/// a tab is never cut to its first letters.
+/// to icons, so a tab is never cut to its first letters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TabLevel {
     /// Tabs other than the open one are icons.
@@ -1271,11 +1270,6 @@ impl TabLevel {
     /// per tab but the open one, then tiny.
     pub fn max(n: usize) -> usize {
         n + 1
-    }
-
-    pub fn at(level: usize, n: usize) -> Self {
-        let l = level.min(Self::max(n));
-        TabLevel { icons: l >= 1, folds: l.saturating_sub(1).min(n.saturating_sub(1)), tiny: l >= Self::max(n) }
     }
 }
 
@@ -2084,6 +2078,9 @@ pub fn glow(el: impl IntoElement, color: Hsla, cx: &App) -> Div {
         .child(el)
 }
 
+/// How tall a [`sparkline`] is (rem).
+pub const SPARK_H: f32 = 2.25;
+
 /// A tiny line chart of `values` (oldest first), scaled to `max` (or to
 /// the largest value when `max` is 0), with a faint fill under the line.
 pub fn sparkline(values: Vec<f32>, max: f32, color: Hsla) -> impl IntoElement {
@@ -2135,7 +2132,7 @@ pub fn sparkline(values: Vec<f32>, max: f32, color: Hsla) -> impl IntoElement {
         },
     )
     .w_full()
-    .h(rems(2.25))
+    .h(rems(SPARK_H))
 }
 
 /// A full-width dropdown button listing `items` (label, checked).
@@ -5098,23 +5095,6 @@ mod fit_tabs_tests {
     fn menu_when_even_icons_do_not_fit() {
         assert_eq!(tabs_fit(&W, 0, 120.), TabsFit::Menu);
         assert_eq!(tabs_fit(&[], 0, 0.), TabsFit::Full);
-    }
-
-    #[test]
-    fn tab_levels_go_labels_then_icons_then_fold_then_tiny() {
-        // Eight tabs: level 0 is every label, 1 the icons, 2..=8 fold one
-        // more tab each (never the last one), 9 is the icon-only open tab.
-        let at = |l| TabLevel::at(l, 8);
-        assert_eq!(at(0), TabLevel { icons: false, folds: 0, tiny: false });
-        assert_eq!(at(1), TabLevel { icons: true, folds: 0, tiny: false });
-        assert_eq!(at(2), TabLevel { icons: true, folds: 1, tiny: false });
-        assert_eq!(at(8), TabLevel { icons: true, folds: 7, tiny: false });
-        assert_eq!(at(9), TabLevel { icons: true, folds: 7, tiny: true });
-        assert_eq!(TabLevel::max(8), 9);
-        // Past the top it stays there; one tab has icons, then tiny.
-        assert_eq!(at(40), at(9));
-        assert_eq!(TabLevel::at(1, 1), TabLevel { icons: true, folds: 0, tiny: false });
-        assert_eq!(TabLevel::at(2, 1), TabLevel { icons: true, folds: 0, tiny: true });
     }
 }
 

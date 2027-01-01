@@ -1303,16 +1303,16 @@ fn footer<V: CardHost>(this: &mut V, s: &Shown, cx: &mut Context<V>) -> AnyEleme
     let share = s.rel.as_deref().map(|r| crash_list::share_menu_labeled(this, r, Some(&s.crash.headline), "Share with someone who can help", cx));
     let report = s.crash.source.clone();
     let has_report = report.is_file() || hopper::hopperd::is_remote_root(s.root);
+    // In a narrow card the two on the right go under "Show details".
     h_flex()
+        .flex_wrap()
         .gap_2()
         .pt_3()
         .border_t_1()
         .border_color(theme.border)
         .items_center()
-        .child(details)
-        .child(div().flex_1())
-        .children(share)
-        .when(has_report, |d| {
+        .child(div().flex_none().child(details))
+        .child(h_flex().flex_none().ml_auto().gap_2().children(share).when(has_report, |d| {
             d.child(
                 Button::new("crash-card-open-report")
                     .ghost()
@@ -1320,7 +1320,7 @@ fn footer<V: CardHost>(this: &mut V, s: &Shown, cx: &mut Context<V>) -> AnyEleme
                     .label("Open report")
                     .on_click(move |_, _, _| crate::store::open_path(&report)),
             )
-        })
+        }))
         .into_any_element()
 }
 

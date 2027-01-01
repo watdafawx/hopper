@@ -1270,7 +1270,8 @@ impl ServerControl {
             if live && v.len() >= 2 {
                 widgets::sparkline(v, top, color).into_any_element()
             } else {
-                widgets::caption(state, app).text_xs().into_any_element()
+                // As tall as the line, so the page under the cards stays put.
+                div().h(rems(widgets::SPARK_H)).child(widgets::caption(state, app).text_xs()).into_any_element()
             }
         };
         Some(
@@ -1288,13 +1289,13 @@ impl ServerControl {
                 .child(
                     card("card-mem", IconName::MemoryStick, "Memory")
                         .child(value(mem_value.0, mem_value.1))
-                        .when(live, |c| {
+                        .child({
                             let text = match &heap {
                                 Some(h) => format!("Process · heap limit {}", heap_text(h)),
                                 None => "Whole Java process".to_string(),
                             };
                             // Wraps: cut short, it lost the figure.
-                            c.child(widgets::fine_print(text, cx))
+                            widgets::fine_print(text, cx)
                         })
                         .child(trend(mem, 100.0, theme.primary)),
                 )
