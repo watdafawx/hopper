@@ -1229,7 +1229,6 @@ pub struct ServersView {
     /// the room the page has (see `widgets::Fit`).
     head_name: widgets::Fit,
     head_actions: widgets::Fit,
-    tabs_fit: widgets::Fit,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1259,22 +1258,32 @@ fn docks_on(tab: usize, notice: &str) -> bool {
     notice != "client-on" || matches!(tab, TAB_MODS | TAB_SYNC)
 }
 
-/// Every tab, in the order both pages show them.
+/// Every tab, in the order the side list shows them.
 const TABS: [usize; 13] = [
     TAB_OVERVIEW,
     TAB_CONSOLE,
     TAB_LOGS,
-    TAB_FILES,
+    TAB_PLAYERS,
+    TAB_SYNC,
     TAB_MODS,
     TAB_CONFIGS,
-    TAB_WORLDS,
     TAB_DATAPACKS,
-    TAB_PLAYERS,
+    TAB_FILES,
+    TAB_WORLDS,
     TAB_BACKUPS,
     TAB_SCHEDULE,
     TAB_SETTINGS,
-    TAB_SYNC,
 ];
+
+/// The side list's group a tab is under; the first ones have none.
+fn tab_group(code: usize) -> &'static str {
+    match code {
+        TAB_SYNC | TAB_MODS | TAB_CONFIGS | TAB_DATAPACKS | TAB_FILES => "Content",
+        TAB_WORLDS | TAB_BACKUPS => "World",
+        TAB_SCHEDULE | TAB_SETTINGS => "Manage",
+        _ => "",
+    }
+}
 
 /// The tabs a server has, in order, as codes. A server reached over SFTP /
 /// FTP (`site`) has only what Hopper's copy of some of its files can show. A
@@ -1516,7 +1525,6 @@ impl ServersView {
             detail_w: 80.0,
             head_name: Default::default(),
             head_actions: Default::default(),
-            tabs_fit: Default::default(),
             _subscriptions: subs,
         };
         v.ensure_pick(cx);
@@ -1592,7 +1600,8 @@ impl ServersView {
     /// Passes the page's room on to the views that lay themselves out by it.
     /// They are cached: a new room draws them again.
     fn fit_tabs(&mut self, list_open: bool, cx: &mut Context<Self>) {
-        let room = self.detail_w;
+        // Beside the side list of the server's pages.
+        let room = self.detail_w - crate::server_nav::width(self.detail_w).0;
         self.sync.update(cx, |p, cx| {
             if p.room != Some(room) {
                 p.room = Some(room);
@@ -2732,112 +2741,35 @@ impl ServersView {
             },
             cx,
         );
-        // At least SERVER_BODY_MIN tall: under it the page scrolls instead of
-        // squeezing the tab's list to nothing (zoom 200 in a small window).
-        let tabs = {
-                let codes = tabs_for(remote, self.store.read(cx).site_of(&s.root).is_some(), self.store.read(cx).is_hosted(&s.root));
-                let danger = cx.theme().danger;
-                // The dot keeps its room once it was looked at, so the tabs
-                // after it don't move.
-                let crash_key = self.strip.read(cx).unseen_key();
-                let logs_slot = crash_key.is_some();
-                let logs_dot = crash_key.is_some_and(|k| !self.store.read(cx).notice_hidden(&k));
-                let online = pstats.as_ref().filter(|p| p.running).map(|p| p.online);
-                // Narrow: the other tabs shrink to icons, then the last tabs
-                // fold into "More (N)", then the open tab is an icon too, as
-                // on the instance page (`widgets::TabLevel`). The open tab,
-                // and Logs & crashes while it has a crash to show, never fold.
-                let max = widgets::TabLevel::max(codes.len());
-                let lv = widgets::TabLevel::at(self.tabs_fit.level(), codes.len());
-                let lt = lv.folds;
-                let dialog = window.has_active_dialog(cx);
-                let labels: Vec<String> = codes
-                    .iter()
-                    .map(|&code| match code {
-                        TAB_MODS if !remote => format!("Mods {n_jars}"),
-                        TAB_PLAYERS => online.map_or("Players".to_string(), |n| format!("Players {n}")),
-                        _ => tab_name(code).to_string(),
-                    })
-                    .collect();
-                let pinned = |c: usize| c == self.tab || (c == TAB_LOGS && logs_dot);
-                let mut folded: Vec<usize> = Vec::new();
-                for &c in codes.iter().rev() {
-                    if folded.len() == lt {
-                        break;
-                    }
-                    if !pinned(c) {
-                        folded.push(c);
-                    }
-                }
-                folded.reverse();
-                let shown: Vec<(usize, String)> =
-                    codes.iter().zip(labels.iter()).filter(|(c, _)| !folded.contains(c)).map(|(c, l)| (*c, l.clone())).collect();
-                let shown_codes: Vec<usize> = shown.iter().map(|(c, _)| *c).collect();
-                let key = widgets::fit_key(
-                    labels.iter().map(|s| s.as_str()).chain([tab_name(self.tab), if logs_slot { "dot" } else { "" }]),
-                );
-                let bar = TabBar::new("server-tabs")
-                    .underline()
-                    .selected_index(shown_codes.iter().position(|c| *c == self.tab).unwrap_or(0))
-                    .children(shown.iter().map(|(code, label)| {
-                        let dot = *code == TAB_LOGS && logs_slot;
-                        let color = if logs_dot && self.tab != TAB_LOGS { danger } else { gpui_kit::transparent_black() };
-                        // Labels go first: only the open tab keeps its words.
-                        let open = *code == self.tab;
-                        if lv.icons && !(open && !lv.tiny) {
-                            let icon = widgets::tab_icon_only(
-                                ElementId::Name(format!("server-tab-icon:{code}").into()),
-                                tab_icon(*code),
-                                label.clone().into(),
-                                dialog,
-                            );
-                            return Tab::new().aria_label(label.clone()).child(icon).when(dot, |t| t.suffix(widgets::tab_dot(color)));
-                        }
-                        Tab::new()
-                            .prefix(Icon::new(tab_icon(*code)).small())
-                            .label(label.clone())
-                            .when(dot, |t| t.suffix(widgets::tab_dot(color)))
-                    }))
-                    .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                        if let Some(code) = shown_codes.get(*ix) {
-                            this.set_tab(*code, cx)
-                        }
-                    }));
-                let more = (!folded.is_empty()).then(|| {
-                    let view = cx.entity();
-                    let list: Vec<(usize, String)> =
-                        folded.iter().map(|c| (*c, labels[codes.iter().position(|x| x == c).unwrap_or(0)].clone())).collect();
-                    let items = list.iter().map(|(c, l)| (l.clone().into(), tab_icon(*c))).collect();
-                    widgets::tabs_more_button("server-tabs-more", items, lv.tiny, dialog, move |i, _, cx| {
-                        let code = list[i].0;
-                        view.update(cx, |this, cx| this.set_tab(code, cx));
-                    })
-                });
-                let row = self.tabs_fit.wrap(
-                    "server-tabs-fit",
-                    h_flex()
-                        .gap_2()
-                        .child(div().id("server-tabs-scroll").flex_1().min_w_0().overflow_x_scroll().child(bar))
-                        .children(more.map(|m| div().flex_none().child(m))),
-                    max,
-                    key,
-                    cx.entity_id(),
-                );
-                // One line from edge to edge, over the bar's own.
-                div()
-                    .relative()
-                    .flex_none()
-                    .px_6()
-                    .when(!self.embedded, |d| d.pt_2())
-                    .child(div().absolute().left_0().right_0().bottom_0().h(px(1.)).bg(cx.theme().border))
-                    .child(row)
+        let nav = {
+            let st = self.store.read(cx);
+            let codes = tabs_for(remote, st.site_of(&s.root).is_some(), st.is_hosted(&s.root));
+            let unseen = self.tab != TAB_LOGS && self.strip.read(cx).unseen_key().is_some_and(|k| !st.notice_hidden(&k));
+            let online = pstats.as_ref().filter(|p| p.running).map(|p| p.online as usize);
+            let items = codes
+                .into_iter()
+                .map(|code| crate::server_nav::Item {
+                    code,
+                    group: tab_group(code),
+                    icon: tab_icon(code),
+                    label: tab_name(code).into(),
+                    count: match code {
+                        TAB_MODS if !remote => Some(n_jars),
+                        TAB_PLAYERS => online,
+                        _ => None,
+                    },
+                    dot: (code == TAB_LOGS && unseen).then(|| "A crash you haven't looked at".into()),
+                })
+                .collect();
+            let view = cx.entity();
+            crate::server_nav::render(items, self.tab, self.detail_w, window.has_active_dialog(cx), move |code, _, cx| view.update(cx, |this, cx| this.set_tab(code, cx)), cx)
         };
         let body = v_flex()
             .flex_1()
-            // Inside an instance its page does the scrolling.
-            .map(|c| if self.embedded { c.min_h_0() } else { c.min_h(rems(SERVER_BODY_MIN)) })
+            .h_full()
+            .min_w_0()
             .px_6()
-            .pt_3()
+            .pt_4()
             .pb_5()
             .gap_3()
             .when(self.tab == TAB_BACKUPS, |c| {
@@ -3067,14 +2999,26 @@ impl ServersView {
             .when(self.tab == TAB_SYNC, |c| {
                 c.child(div().flex_1().min_h_0().mx(rems(-INSET)).mb(rems(-1.25)).child(crate::library::cached(self.sync.clone())))
             });
+        // At least SERVER_BODY_MIN tall: under it the page scrolls instead of
+        // squeezing the tab's list to nothing (zoom 200 in a small window).
+        // Inside an instance its page does the scrolling.
+        let content = h_flex()
+            .flex_1()
+            .w_full()
+            .items_stretch()
+            .map(|c| if self.embedded { c.min_h_0() } else { c.min_h(rems(SERVER_BODY_MIN)) })
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(nav)
+            .child(body);
         // The notices under the content, never over it.
         if self.embedded {
-            return v_flex().size_full().child(header).child(tabs).child(body).children(dock).into_any_element();
+            return v_flex().size_full().child(header).child(content).children(dock).into_any_element();
         }
         div()
             .id("server-detail-scroll")
             .size_full()
-            .child(v_flex().w_full().min_h_full().child(header).child(tabs).child(body).children(dock))
+            .child(v_flex().w_full().min_h_full().child(header).child(content).children(dock))
             .overflow_y_scrollbar()
             .into_any_element()
     }
@@ -3211,6 +3155,7 @@ impl Render for ServersView {
         if self.embedded {
             // The instance's page has the list, the dock and the room.
             widgets::set_page_room(f32::from(window.rem_size()) * self.detail_w);
+            widgets::set_page_aside(f32::from(window.rem_size()) * crate::server_nav::width(self.detail_w).0);
             let Some(s) = self.picked.as_ref().and_then(|p| self.store.read(cx).server(p)).cloned() else {
                 return div().into_any_element();
             };
@@ -3258,6 +3203,7 @@ impl Render for ServersView {
         // The header, tabs and toolbars fit themselves to this in the same
         // frame, so they keep up with a dragged edge.
         widgets::set_page_room(f32::from(window.rem_size()) * room);
+        widgets::set_page_aside(f32::from(window.rem_size()) * crate::server_nav::width(room).0);
         let arts = self.arts(cx);
         let list = server_list(
             "servers-list",
@@ -3341,21 +3287,34 @@ impl Render for ServersView {
 #[cfg(test)]
 mod tests {
     // Named, not `super::*`: that would bring GPUI's `test` macro in over the std one.
-    use super::{STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_MODS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, docks_on, keeps, loader_note, state_tip, tab_name, tabs_for};
+    use super::{STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_MODS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, docks_on, keeps, loader_note, state_tip, tab_group, tab_name, tabs_for};
 
     #[test]
     fn tabs_keep_one_order_whatever_the_server_can_do() {
-        let names: Vec<_> = tabs_for(true, false, false).into_iter().map(tab_name).collect();
+        let all = tabs_for(true, false, false);
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for t in all {
+            match groups.last_mut().filter(|g| g.0 == tab_group(t)) {
+                Some(g) => g.1.push(tab_name(t)),
+                None => groups.push((tab_group(t), vec![tab_name(t)])),
+            }
+        }
+        // Each group once: the side list draws its name over the first.
         assert_eq!(
-            names,
-            ["Overview", "Console", "Logs & crashes", "Files", "Mods", "Configs", "Worlds", "Data packs", "Players", "Backups", "Schedule", "Settings", "Sync"]
+            groups,
+            [
+                ("", vec!["Overview", "Console", "Logs & crashes", "Players"]),
+                ("Content", vec!["Sync", "Mods", "Configs", "Data packs", "Files"]),
+                ("World", vec!["Worlds", "Backups"]),
+                ("Manage", vec!["Schedule", "Settings"]),
+            ]
         );
         for (remote, site, hosted) in [(false, true, false), (false, false, true), (false, false, false)] {
             let t = tabs_for(remote, site, hosted);
             let at: Vec<_> = t.iter().map(|c| TABS.iter().position(|x| x == c).unwrap()).collect();
             assert!(at.is_sorted(), "{t:?}");
             assert_eq!(t[..2], [TAB_OVERVIEW, TAB_CONSOLE]);
-            assert_eq!(t.last(), Some(&TAB_SYNC));
+            assert_eq!(t.last(), Some(&TAB_SETTINGS));
         }
     }
 

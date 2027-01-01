@@ -4423,6 +4423,7 @@ struct FitState {
 
 thread_local! {
     static PAGE_ROOM: std::cell::Cell<Option<f32>> = const { std::cell::Cell::new(None) };
+    static PAGE_ASIDE: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
 }
 
 /// The width (px) the page holding [`Fit`] rows has this frame: the window
@@ -4430,11 +4431,18 @@ thread_local! {
 /// (a panel being dragged included). Set before the rows render.
 pub fn set_page_room(px: f32) {
     PAGE_ROOM.with(|r| r.set(Some(px)));
+    PAGE_ASIDE.with(|r| r.set(0.));
+}
+
+/// What a list down the page's own side takes (px) from the content beside
+/// it, for [`page_room_px`]: a server's pages. Set after [`set_page_room`].
+pub fn set_page_aside(px: f32) {
+    PAGE_ASIDE.with(|r| r.set(px));
 }
 
 /// [`page_room`] for callers that pick a layout by how much room the page has.
 pub fn page_room_px() -> Option<f32> {
-    page_room()
+    page_room().map(|r| r - PAGE_ASIDE.with(|a| a.get()))
 }
 
 fn page_room() -> Option<f32> {
