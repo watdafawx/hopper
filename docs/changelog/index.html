@@ -148,6 +148,27 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-138-0"><div class="relhead"><h2>Hopper 0.138.0 · Hopper Server 0.110.0</h2><span class="when">1 Jan 2027</span></div>
+<article class="cl">
+      <h3>A new server page</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop; the header, progress and side list also in Hopper Server.</dd><dt>Before</dt><dd>Two large banners and thirteen tabs left little room, and start progress was a thin bar squeezed between buttons.</dd><dt>After</dt><dd>The pack name and Play sit in the tab row, the server has a two-line header with a full progress bar, and its pages are a list down the side. The Overview shows figures, recent crashes, backups and how to join.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen with test servers, local and paired. Not tried with a real Minecraft server, SFTP or Crafty.</li></ul></div>
+      <p><a href="img/0.138.0-overview-after.jpg"><img src="img/t/0.138.0-overview-after.jpg" alt="The new server Overview with a side list of pages" width="640" height="400" loading="lazy"></a></p>
+      <p><a href="img/0.138.0-starting-after.jpg"><img src="img/t/0.138.0-starting-after.jpg" alt="A starting server with a full progress bar, in a small window" width="640" height="400" loading="lazy"></a></p>
+      <p><a href="img/0.138.0-sync-after.jpg"><img src="img/t/0.138.0-sync-after.jpg" alt="The Sync page under the two-line server header" width="640" height="400" loading="lazy"></a></p>
+</article>
+<article class="cl">
+      <h3>Undo stays where you pressed it</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Every Undo added a row at the top, so the next button moved under the pointer.</dd><dt>After</dt><dd>The row stays, is struck out and offers Redo. Nothing else moves.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Two and three undos in a row, groups and Redo on test packs and servers.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Server messages that agree with each other</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A starting server still asked to be restarted, and "In sync" showed while configs differed.</dd><dt>After</dt><dd>The restart reminder waits, the label says "Mods in sync", and the client-only mods bar shows only where it helps.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Seen during start and restart.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Small fixes on the server pages</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Warnings without a reason, a crash card that would not scroll, and players still listed after a kill.</dd><dt>After</dt><dd>Backups say why, the crash card scrolls, nobody is listed on a stopped server, and "Add a player" is at the top.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on test servers. The player list fix is covered by an automated test, not looked at on screen.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-137-0"><div class="relhead"><h2>Hopper 0.137.0 · Hopper Server 0.109.0</h2><span class="when">1 Jan 2027</span></div>
 <article class="cl">
       <h3>Start, Stop, Restart and Kill are always there</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Kill was tucked in a menu, and buttons came and went with the server's state.</dd><dt>After</dt><dd>The buttons stay in the same places. One that can't be used is greyed out and says why. Kill still asks first.</dd></dl>
