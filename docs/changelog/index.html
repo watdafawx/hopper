@@ -148,6 +148,17 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-140-0"><div class="relhead"><h2>Hopper 0.140.0</h2><span class="when">1 Jan 2027</span></div>
+<article class="cl">
+      <h3>Sync no longer downgrades the server</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A mod newer on the server showed Replace, and Sync put the pack's older file over it.</dd><dt>After</dt><dd>The row offers Update pack or Downgrade, and Sync leaves it alone. In a narrow window Downgrade is in the row's menu.</dd></dl>
+      <div><span class="tag ok">seen on screen</span><ul class="tested"><li>Tried with a test pack and a server folder: Sync left the newer files as they were, and both buttons moved the right files.</li></ul></div>
+      <p><a href="img/0.140.0-sync-after.jpg"><img src="img/t/0.140.0-sync-after.jpg" alt="The Sync tab with Update pack and Downgrade buttons" width="640" height="400" loading="lazy"></a></p>
+</article>
+<article class="cl">
+      <h3>Sync buttons show their progress</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>A Sync row at work changed into a different button from the one on the Mods tab.</dd><dt>After</dt><dd>It looks like the Mods tab's Update button: how far it is, Queued, then a green check. The side card's buttons show it too.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen with small local files, so the button filling up was not seen.</li></ul></div>
+</article>
+</section>
 <section class="rel" id="v0-139-0"><div class="relhead"><h2>Hopper 0.139.0</h2><span class="when">1 Jan 2027</span></div>
 <article class="cl">
       <h3>Players online, with their heads</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>Online players were a row of name menus, and also listed in a card at the top.</dd><dt>After</dt><dd>Up to 4 players have a card each with Kick, Ban, Make op and whitelist actions. More than that show as small tiles, four rows at most, operators first.</dd></dl>
