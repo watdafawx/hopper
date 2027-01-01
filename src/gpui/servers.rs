@@ -153,14 +153,14 @@ fn server_thumb(art: Option<&std::path::Path>, name: &str, size: Rems, light: Op
 }
 
 /// A MOTD as the multiplayer list draws it: Minecraft's colors, bold and
-/// italic; its two lines side by side.
+/// italic, on a dark ground so white and yellow read on a light theme too;
+/// its two lines side by side.
 fn motd_line(raw: &str, cx: &App) -> Option<Div> {
     let text = hopper::instance_ops::unescape_property(raw).replace('\n', "  ");
     let spans = hopper::instance_ops::mc_spans(&text);
     if spans.iter().all(|s| s.text.trim().is_empty()) {
         return None;
     }
-    let fg = cx.theme().foreground;
     // One text, not a box per colour: only a text can end in "…".
     let (mut line, mut marks) = (String::new(), Vec::new());
     for s in spans {
@@ -169,7 +169,7 @@ fn motd_line(raw: &str, cx: &App) -> Option<Div> {
         marks.push((
             start..line.len(),
             HighlightStyle {
-                color: Some(s.color.map_or(fg, |c| rgb(c).into())),
+                color: Some(crate::theme::on_mc_dark(s.color.unwrap_or(hopper::hosting::motd::DEFAULT_COLOR))),
                 font_weight: s.bold.then_some(FontWeight::BOLD),
                 font_style: s.italic.then_some(FontStyle::Italic),
                 underline: s.underline.then(|| UnderlineStyle { thickness: px(1.), ..Default::default() }),
@@ -178,7 +178,16 @@ fn motd_line(raw: &str, cx: &App) -> Option<Div> {
             },
         ));
     }
-    Some(div().min_w_0().truncate().child(StyledText::new(line).with_highlights(marks)))
+    let text = div()
+        .min_w_0()
+        .truncate()
+        .px_2()
+        .py_0p5()
+        .rounded(cx.theme().radius)
+        .bg(rgb(crate::theme::MC_DARK))
+        .child(StyledText::new(line).with_highlights(marks));
+    // In a row, so the ground hugs the words instead of the column's width.
+    Some(h_flex().min_w_0().child(text))
 }
 /// A list row's pill: the players while it runs, else the state's word.
 /// None for one that is just off (or only pinged): its light says it.
@@ -1605,10 +1614,12 @@ impl ServersView {
                 cx.notify();
             }
         });
-        self.mods_table.update(cx, |a, _| {
-            a.room = Some(room);
-            a.list_open = list_open;
-        });
+        for table in [&self.mods_table, &self.dp_table] {
+            table.update(cx, |a, _| {
+                a.room = Some(room);
+                a.list_open = list_open;
+            });
+        }
     }
 
     fn ensure_pick(&mut self, cx: &mut Context<Self>) {
