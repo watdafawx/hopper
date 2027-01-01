@@ -148,6 +148,28 @@ footer a:hover{color:var(--fg)}
     <p class="lede">For each release: what it did before, what it does now, pictures of both, and how it was checked, including what was not. Newest first. Plain release notes are on <a href="https://github.com/watdafawx/hopper/releases">GitHub</a>.</p>
     <div class="legend"><span class="tag ok">seen on screen</span><span class="tag warn">partly checked</span><span class="tag bad">gap found</span></div>
   </header>
+<section class="rel" id="v0-137-0"><div class="relhead"><h2>Hopper 0.137.0 · Hopper Server 0.109.0</h2><span class="when">1 Jan 2027</span></div>
+<article class="cl">
+      <h3>Start, Stop, Restart and Kill are always there</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>Kill was tucked in a menu, and buttons came and went with the server's state.</dd><dt>After</dt><dd>The buttons stay in the same places. One that can't be used is greyed out and says why. Kill still asks first.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Seen on screen with a test server. Confirming Kill all the way to the server ending was not tried.</li></ul></div>
+      <p><a href="img/0.137.0-buttons-after.jpg"><img src="img/t/0.137.0-buttons-after.jpg" alt="A running server with Kill, Restart and Stop in its header" width="640" height="400" loading="lazy"></a></p>
+      <p><a href="img/0.137.0-buttons-stuck-after.jpg"><img src="img/t/0.137.0-buttons-stuck-after.jpg" alt="A server that won't stop, with Kill ready to use" width="640" height="400" loading="lazy"></a></p>
+</article>
+<article class="cl">
+      <h3>A start that runs out of memory says so</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop and Hopper Server.</dd><dt>Before</dt><dd>A start that ran out of memory and hung was shown at the wrong step, with no clear cause.</dd><dt>After</dt><dd>It says the server or game ran out of memory, shows the step it stopped at and offers Change memory.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Tried with a small test server that really filled its memory. Not tried with a real modded server or game.</li></ul></div>
+      <p><a href="img/0.137.0-memory-after.jpg"><img src="img/t/0.137.0-memory-after.jpg" alt="The card saying the server ran out of memory, with a Change memory button" width="640" height="400" loading="lazy"></a></p>
+</article>
+<article class="cl">
+      <h3>The server Sync tab scrolls more smoothly</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>With a very big pack the tab counted everything again on every frame.</dd><dt>After</dt><dd>It counts once and keeps the result. On a test PC a typical frame went from 30 ms to 15–19 ms, and nothing is cut off in a small window.</dd></dl>
+      <div><span class="tag warn">partly checked</span><ul class="tested"><li>Measured on a test PC. Counts updating after Never sync were not checked by hand.</li></ul></div>
+</article>
+<article class="cl">
+      <h3>Small window fixes</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop; the Files fix also in Hopper Server.</dd><dt>Before</dt><dd>The server message could be unreadable, data pack names disappeared and the Files buttons were cut off.</dd><dt>After</dt><dd>The message sits on a dark strip, names stay visible and the buttons shrink to icons.</dd></dl>
+      <div><span class="tag ok">seen on screen</span></div>
+      <p><a href="img/0.137.0-files-after.jpg"><img src="img/t/0.137.0-files-after.jpg" alt="The Files tab in a small window with every button visible" width="640" height="400" loading="lazy"></a></p>
+</article>
+</section>
 <section class="rel" id="v0-136-0"><div class="relhead"><h2>Hopper 0.136.0</h2><span class="when">31 Dec 2026</span></div>
 <article class="cl">
       <h3>See how Hopper is performing, right in the title bar</h3><dl class="ft"><dt>Apps</dt><dd>Hopper desktop.</dd><dt>Before</dt><dd>When a screen felt slow there was nothing to read or send.</dd><dt>After</dt><dd>Turn on Settings, Advanced, Performance to see FPS, frame time, stalls, CPU, graphics and memory. Click it for the last minute on the current screen. A health log stays on your PC for 7 days. Off unless you turn it on.</dd></dl>
