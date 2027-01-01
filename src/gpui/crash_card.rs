@@ -676,6 +676,11 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Opt
                 .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(line))
                 .children(needs)
                 .child(row)
+                // The greyed Undo, explained without a hover.
+                .when(undo && blocked, |d| {
+                    let why = if card.server { "Stop the server to undo those changes." } else { "Close the game to undo those changes." };
+                    d.child(widgets::caption(why, cx).whitespace_normal())
+                })
                 .when(!stuck.is_empty(), |d| {
                     d.child(widgets::caption(format!("Undo can't change {}: History no longer keeps the older copy.", and_list(&stuck)), cx).whitespace_normal())
                 })

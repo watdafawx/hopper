@@ -2005,6 +2005,9 @@ impl ServerControl {
             Some(found) => Some(
                 v_flex()
                     .gap_4()
+                    .when(running, |c| {
+                        c.child(div().text_sm().text_color(crate::theme::ink(theme.warning)).child(crate::panel_tabs::backups::RESTORE_WAITS))
+                    })
                     .children(
                         found
                             .iter()

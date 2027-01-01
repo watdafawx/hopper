@@ -679,13 +679,12 @@ impl WorldsView {
                 h_flex()
                     .gap_4()
                     .child(icon)
-                    // The title stops growing at 40rem so the actions sit
-                    // by it on wide windows, not at the far edge.
+                    // The title takes the room, so the actions sit at the
+                    // card's right edge (as on the web panel).
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .max_w(rems(40.))
                             .gap_0p5()
                             .child(
                                 h_flex()

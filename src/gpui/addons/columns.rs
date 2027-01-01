@@ -13,7 +13,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::cf;
-use hopper::instances::Instance;
+use hopper::instances::{Addon, Instance};
+use hopper::update_list::in_class;
 
 // Column widths, shared by the header and every row so they line up.
 pub(crate) fn col_check() -> Div {
@@ -599,7 +600,12 @@ impl AddonsView {
             (col_hidden(settings, Col::Author), col_hidden(settings, Col::Side), col_hidden(settings, Col::Added));
         self.col_order = col_order(settings);
         let has_side = self.class != cf::CLASS_DATAPACKS && self.table.has_side && !no_side;
-        let mut c = Cols { date: !self.tight && !no_date, author: !no_author, side: has_side, side_inline: false, cap: false, rm: true, action: true, pill_short: false, slim: false };
+        // Data packs: a column no row fills is only a heading over nothing.
+        let (has_author, has_date) = match (&self.table.inst, self.class) {
+            (Some(inst), cf::CLASS_DATAPACKS) => filled_columns(inst.addons.iter().filter(|a| in_class(a, self.class))),
+            _ => (true, true),
+        };
+        let mut c = Cols { date: !self.tight && !no_date && has_date, author: !no_author && has_author, side: has_side, side_inline: false, cap: false, rm: true, action: true, pill_short: false, slim: false };
         // Keep the Update button full & consistent across all widths; drop
         // lower-priority columns (Added -> Side -> Author) before touching it.
         let compact = false;
@@ -694,5 +700,30 @@ impl AddonsView {
     /// Whether the rows draw the Update / Changelog column this frame.
     pub(crate) fn show_action(&self) -> bool {
         self.action_fits() && self.cols.action
+    }
+}
+
+/// Whether any row has an author (or who published it), and any a date
+/// that shows: a server's packs carry a 1970 placeholder, drawn as nothing.
+fn filled_columns<'a>(rows: impl Iterator<Item = &'a Addon>) -> (bool, bool) {
+    rows.fold((false, false), |(author, date), a| {
+        let by = !a.author.is_empty() || a.source.as_ref().is_some_and(|s| !s.publisher.is_empty());
+        (author || by, date || !hopper::time::relative(&a.date_added).is_empty())
+    })
+}
+
+#[cfg(test)]
+mod filled_tests {
+    use super::{Addon, filled_columns};
+
+    #[test]
+    fn a_column_counts_as_filled_when_one_row_has_it() {
+        let bare = Addon::default();
+        let by = Addon { author: "a".into(), ..Addon::default() };
+        let dated = Addon { date_added: "2027-01-01T00:00:00Z".into(), ..Addon::default() };
+        let epoch = Addon { date_added: "1970-01-01T00:00:00.000Z".into(), ..Addon::default() };
+        assert_eq!(filled_columns([&bare, &epoch].into_iter()), (false, false));
+        assert_eq!(filled_columns([&bare, &by].into_iter()), (true, false));
+        assert_eq!(filled_columns([&by, &dated].into_iter()), (true, true));
     }
 }

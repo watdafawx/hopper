@@ -90,6 +90,16 @@ pub struct Backup {
     pub warnings: Vec<String>,
 }
 
+/// Why a backup warned, in one line for its row: the first reason, and how
+/// many more there are. `None` when it's healthy.
+pub fn warning_line(warnings: &[String]) -> Option<String> {
+    match warnings {
+        [] => None,
+        [one] => Some(one.clone()),
+        [first, rest @ ..] => Some(format!("{first} (+{} more)", rest.len())),
+    }
+}
+
 impl Backup {
     pub fn is_zip(&self) -> bool {
         self.name.ends_with(".zip")
@@ -2405,6 +2415,14 @@ mod tests {
         b.note = "before the update".into();
         assert_eq!(restore_label(&b), "\"before the update\"");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_warning_line_gives_the_first_reason_and_how_many_more() {
+        let w = |v: &[&str]| warning_line(&v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        assert_eq!(w(&[]), None);
+        assert_eq!(w(&["A."]).as_deref(), Some("A."));
+        assert_eq!(w(&["A.", "B.", "C."]).as_deref(), Some("A. (+2 more)"));
     }
 
     #[test]

@@ -154,6 +154,9 @@
     asking = { b, paths, changes };
   }
 
+  // As hopper-core's `warning_line`: the first reason, and how many more.
+  const warningLine = (w) => (w.length > 1 ? `${w[0]} (+${w.length - 1} more)` : w[0]);
+
   async function doRestore(backupFirst = false) {
     const { b, paths } = asking;
     asking = null;
@@ -484,6 +487,8 @@
       <!-- What's running, else what this is (desktop shows it in the intro's place). -->
       {#if busy}<div class="busy small"><span class="spinner"></span>{busy}</div>
       {:else}<div class="small muted">The worlds, or everything, saved on the schedule and before resets and restores. Each one stores only what changed. Scheduled ones follow the keep rules; yours stay until you delete them.</div>{/if}
+      <!-- The greyed Restore buttons, explained without a hover. -->
+      {#if alive && data?.backups.length}<div class="small waits">Stop the server to restore a backup.</div>{/if}
       <div class="list" role="presentation" onkeydown={listKey}>
         {#if !data}
           {#each [0, 1, 2] as i (i)}<div class="skel"><i></i></div>{/each}
@@ -498,7 +503,7 @@
                 {#if open}<ChevronDown size={15} class="chev" />{:else}<ChevronRight size={15} class="chev" />{/if}
                 <div class="nmw">
                   <div class="ell nm">{title(b)}{#if isZip(b)} <span class="chip" title="Made by an older Hopper Server: a full zip">zip</span>{/if}</div>
-                  <div class="tiny muted ell"><span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
+                  <div class="tiny muted ell">{#if warn}<span class="waits">{warningLine(b.warnings)}</span> · {/if}<span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
                 </div>
                 {#if warn}
                   <span class="chip wait" title={b.warnings.join('\n')}><AlertTriangle size={11} />Warning</span>
@@ -590,6 +595,7 @@
           <button class="btn sm icon ghost" title="Look again" disabled={!!busy} onclick={loadMods}><RefreshCw size={13} /></button>
         </h3>
         <div class="small muted">Kept in the server's own folder by a backup mod. Restoring one replaces that world; the current one is kept in .hopper-backups/before-restore.</div>
+        {#if alive}<div class="small waits">Stop the server to restore a backup.</div>{/if}
         {#each mb.mods as m (m.mod + m.dir)}
           <div class="mbh"><b>{m.mod}</b><span class="tiny muted">{m.dir}</span>{#if m.command}<span class="chip" title="The mod backs up on its own while the server runs">/{m.command}</span>{/if}</div>
           {#each worlds(m.files) as [world, files] (world || 'root')}
@@ -787,6 +793,7 @@
   .mk.changed { color: var(--t-gold); } .mk.added { color: var(--t-green); } .mk.removed { color: var(--red-text); } .mk.kept { color: var(--muted); }
   .pickc { cursor: pointer; }
   .btn.pinned { color: var(--t-acc); }
+  .waits { color: var(--ink-gold); }
   .warnbox { background: var(--gold-dim); color: var(--ink-gold); border-radius: var(--radius); padding: 7px 10px; display: flex; flex-direction: column; gap: 3px; }
   .excl-area { width: 100%; margin-top: 4px; padding: 6px 8px; font-size: 11.5px; background: var(--base); color: var(--text); border: 1px solid var(--line2); border-radius: var(--radius); resize: vertical; }
 </style>

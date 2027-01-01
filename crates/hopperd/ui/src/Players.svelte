@@ -1,9 +1,9 @@
 <script>
   import { onChange } from './lib/changes.svelte.js';
   // The Players tab, as Hopper desktop shows a Hopper Server's players
-  // (panel_tabs/players.rs): one column of sections (online now, the
-  // operators, the whitelist with a box to add names, the bans), each row
-  // with its actions. Kicks and bans ask first, with an optional reason.
+  // (panel_tabs/players.rs): one column of sections (add a player, online
+  // now, the operators, the whitelist, the bans), each row with its
+  // actions. Kicks and bans ask first, with an optional reason.
   // Refreshes every 5 seconds while open (pings and time online), and
   // after each change.
   import { Crown, Ban, ShieldCheck, UserPlus, Undo2, LogOut, Users } from '@lucide/svelte';
@@ -92,6 +92,18 @@
   {#if !data && !error}
     <div class="skel"><i></i></div><div class="skel"><i></i></div><div class="skel"><i></i></div>
   {:else}
+    <!-- First: adding someone is what this tab is most opened for. -->
+    <section>
+      <h3><UserPlus size={14} />Add a player</h3>
+      <form class="row wrap" onsubmit={(e) => { e.preventDefault(); add('whitelist_add'); }}>
+        <div class="input namebox"><input bind:value={name} placeholder="Minecraft name" spellcheck="false" autocomplete="off" aria-label="Minecraft name" /></div>
+        <button class="btn sm pri" disabled={!name.trim()}><UserPlus size={13} />Add to whitelist</button>
+        <button type="button" class="btn sm" disabled={!name.trim()} onclick={() => add('op')}><Crown size={13} />Op</button>
+        <button type="button" class="btn sm" disabled={!name.trim()} onclick={() => add('ban')}><Ban size={13} />Ban</button>
+      </form>
+      {#if !running}<p class="small muted">Start the server to change players: it looks names up and saves its lists itself.</p>{/if}
+    </section>
+
     <section>
       <h3><Users size={14} />Online now <span class="muted fw">{online.length}</span></h3>
       {#each online as p (p)}
@@ -129,13 +141,6 @@
         <div class="pl row-hover">{@render face(p.name)}<span class="nm">{p.name}</span><span class="sp"></span>
           <button class="btn sm ghost" onclick={() => act('whitelist_remove', p.name)}>Remove</button></div>
       {:else}<p class="small muted empty">{data?.whitelist_on ? 'Nobody yet.' : 'Nobody yet. Turn it on in Settings (white-list).'}</p>{/each}
-      <form class="row wrap addrow" onsubmit={(e) => { e.preventDefault(); add('whitelist_add'); }}>
-        <div class="input namebox"><input bind:value={name} placeholder="Minecraft name" spellcheck="false" autocomplete="off" aria-label="Minecraft name" /></div>
-        <button class="btn sm pri" disabled={!name.trim()}><UserPlus size={13} />Add to whitelist</button>
-        <button type="button" class="btn sm" disabled={!name.trim()} onclick={() => add('op')}><Crown size={13} />Op</button>
-        <button type="button" class="btn sm" disabled={!name.trim()} onclick={() => add('ban')}><Ban size={13} />Ban</button>
-      </form>
-      {#if !running}<p class="small muted">Start the server to change players: it looks names up and saves its lists itself.</p>{/if}
     </section>
 
     <section>
@@ -166,7 +171,6 @@
   /* Ban is red, as desktop draws it (also on hover). */
   .btn.red, .btn.red:hover:not(:disabled) { color: var(--red-text); }
   .wrap { flex-wrap: wrap; }
-  .addrow { margin-top: 10px; }
   /* Phone wide: a row's buttons drop under the name. */
   @media (max-width: 480px) { .pl { flex-wrap: wrap; } }
   .namebox { width: 16rem; padding: 4px 9px; }
