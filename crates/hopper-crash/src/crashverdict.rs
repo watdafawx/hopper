@@ -120,6 +120,7 @@ pub fn verdict_line(card: &Card, name: &dyn Fn(&str) -> String) -> String {
             format!("Most likely {}, but Hopper isn't sure.", name(&candidates[0].m.file_name))
         }
         Verdict::Narrowed { candidates, .. } => format!("It stopped in one of {} mods.", candidates.len()),
+        Verdict::Unsure if card.memory => format!("The {what} ran out of memory."),
         Verdict::Unsure => card.headline.clone().unwrap_or_else(|| "Hopper can't tell which mod this was.".to_string()),
     }
 }
@@ -247,7 +248,7 @@ fn counts(s: &Suspect) -> bool {
 pub fn pick(c: &Crash, kin: &dyn Kin) -> (Sureness, Vec<Picked>) {
     // A stuck start has no crash kind: its suspects (from the thread dump)
     // count like a crash's, so the card says what the list row says.
-    if c.kind != CrashKind::Mods && !c.stuck {
+    if c.kind == CrashKind::Memory || c.kind != CrashKind::Mods && !c.stuck {
         return (Sureness::Unsure, Vec::new());
     }
     let strong: Vec<usize> = (0..c.suspects.len()).filter(|&i| counts(&c.suspects[i]) && c.suspects[i].certainty <= Certainty::Likely).collect();
@@ -664,6 +665,9 @@ pub struct Card {
     /// something: what isn't installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
+    /// It ran out of memory: no mod is named, and more memory is the fix.
+    #[serde(default)]
+    pub memory: bool,
 }
 
 /// A mod the crash says isn't installed, and the jars that need it.
@@ -770,7 +774,10 @@ pub fn crash_texts(root: &Path, c: &Crash) -> (String, Option<(String, String)>)
     let report = if is_report { std::fs::read(&c.source).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default() } else { String::new() };
     let run = match &c.log_file {
         Some(rel) => crate::runlog::read_text(&root.join(rel)).map(|t| (rel.clone(), t)),
-        None => crate::runlog::for_report(root, modified_secs(&c.source).unwrap_or(c.when)).map(|r| (r.rel, r.text)),
+        None => {
+            let written = modified_secs(&c.source).unwrap_or(c.when);
+            if c.stuck { crate::runlog::for_stuck(root, written) } else { crate::runlog::for_report(root, written) }.map(|r| (r.rel, r.text))
+        }
     };
     (report, run.map(|(rel, t)| (rel, before_crash(&t).to_string())))
 }
@@ -943,7 +950,7 @@ pub fn card_with(env: &Env, root: &Path, c: &Crash) -> Card {
     let excerpt = excerpt(run.as_ref().map(|r| r.0.as_str()), log, &report_rel, &report, &lead_ids, &named_ids);
     let knock_ons = knock_ons(c, &verdict, &mref);
     let evidence = evidence(c, &verdict, &changes, excerpt.as_ref(), &knock_ons, &report, log, &mref, &folder);
-    Card { verdict, stage, server: c.server, changes, excerpt, evidence, knock_ons, report: c.source.clone(), log_file: run.map(|r| r.0), headline }
+    Card { verdict, stage, server: c.server, changes, excerpt, evidence, knock_ons, report: c.source.clone(), log_file: run.map(|r| r.0), headline, memory: c.kind == CrashKind::Memory }
 }
 
 /// The turned-on jars in `on` that need a mod id only the `going` jars
@@ -1065,6 +1072,7 @@ fn evidence(c: &Crash, v: &Verdict, changes: &Changes, ex: Option<&Excerpt>, k: 
     let at = first_at.map(|t| format!(" ({t})")).unwrap_or_default();
     let after = if k.failed.is_empty() { String::new() } else { format!(" The {} {} that failed after it only followed.", k.failed.len(), if k.failed.len() == 1 { "mod" } else { "mods" }) };
     match v {
+        _ if c.kind == CrashKind::Memory => out.push(Evidence { check: Check::NamesOne, yes: true, title: "Java ran out of memory".into(), text: "Java's out-of-memory error is in the log or the crash report of this start. What stopped after it only ran into that.".into() }),
         // Nothing threw: "it failed first" and "the error names" would be made up.
         _ if c.stuck => out.push(Evidence { check: Check::NamesOne, yes: false, title: "Stuck, not crashed".into(), text: "The thread dump shows where loading waits. That doesn't prove which mod caused it.".into() }),
         Verdict::Sure { suspect } => {
@@ -1273,6 +1281,8 @@ mod tests {
         let (v, p) = pick(&stuck(Certainty::Likely), &kin);
         assert_eq!((v, files(&p)), (Sureness::Narrowed, vec!["a.jar"]));
         assert_eq!(pick(&stuck(Certainty::Possible), &kin).0, Sureness::Unsure);
+        // Out of memory: no mod to turn off.
+        assert_eq!(pick(&Crash { kind: CrashKind::Memory, ..stuck(Certainty::Likely) }, &kin).0, Sureness::Unsure);
     }
 
     #[test]

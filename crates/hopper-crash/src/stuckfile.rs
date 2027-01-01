@@ -4,12 +4,15 @@
 //! read into a [`Crash`] marked `stuck`, so the list and the crash card
 //! show it with the same rows (mod, how sure, why) as a crash.
 
-use crate::crashdetect::{Certainty, Crash, Suspect};
+use crate::crashdetect::{Certainty, Crash, CrashKind, Suspect};
 use std::path::{Path, PathBuf};
 
 /// The file name a saved dump starts with.
 pub const PREFIX: &str = "stuck-";
 const HEAD: &str = "---- Hopper: stuck start ----";
+/// Starts the header's line that says the start ran out of memory; the rest
+/// of it is the card's text.
+pub const MEMORY: &str = "Out of memory";
 
 /// Whether a file in `crash-reports` is a stuck start's dump, not a crash.
 pub fn is_stuck(path: &Path) -> bool {
@@ -36,8 +39,13 @@ fn parse(text: &str, path: &Path, server: bool) -> Option<Crash> {
     let headline = lines.next()?.trim().to_string();
     let mut suspects = Vec::new();
     let mut notes: Vec<String> = Vec::new();
+    let mut memory = None;
     for l in lines {
         let (tag, rest) = l.split_once(": ").unwrap_or(("", l));
+        if tag == MEMORY {
+            memory = Some(rest.trim().to_string());
+            continue;
+        }
         let found = match tag {
             "Certain" => Some((Certainty::Certain, false)),
             "Likely" => Some((Certainty::Likely, false)),
@@ -58,7 +66,9 @@ fn parse(text: &str, path: &Path, server: bool) -> Option<Crash> {
         }
     }
     let when = std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
-    Some(Crash { when, source: path.to_path_buf(), headline, suspects, server, advice: notes.join(" "), stuck: true, ..Default::default() })
+    let kind = if memory.is_some() { CrashKind::Memory } else { CrashKind::default() };
+    let advice = memory.unwrap_or_else(|| notes.join(" "));
+    Some(Crash { when, source: path.to_path_buf(), headline, kind, suspects, server, advice, stuck: true, ..Default::default() })
 }
 
 #[cfg(test)]

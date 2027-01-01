@@ -417,7 +417,7 @@
   {#if !panel}<MovedBanner server={s} owner={session.owner} />{/if}
   <WorldCheckNotice server={s} canAct={session.role !== 'viewer'} start={() => power('start')} />
   <CrashStrip server={s} bind:has={hasCrash} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
-  <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
+  <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} openMemory={() => nav('settings', 'java')} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />
   {#if s.changed_since_start && !restartHidden}
     <Notice id="srv-restart" tier="choice" icon={RotateCw} title="Restart the server to apply the changes" primary={session.role === 'viewer' ? null : restartBtn} details={restartList} onclose={() => (restartHidden = true)} />
@@ -459,7 +459,7 @@
   {:else if tab === 'trash'}
     <div class="full"><Trash server={s} close={() => nav('files')} /></div>
   {:else if tab === 'logs'}
-    <div class="full"><ServerLogs server={s} sub={path} go={(k) => nav('logs', k === 'crashes' ? '' : k)} onShare={(p) => (sharing = { path: p })} openFile={(p) => nav('edit', p)} openMods={() => nav('mods')} openHistory={() => nav('mods', 'history')} /></div>
+    <div class="full"><ServerLogs server={s} sub={path} go={(k) => nav('logs', k === 'crashes' ? '' : k)} onShare={(p) => (sharing = { path: p })} openFile={(p) => nav('edit', p)} openMods={() => nav('mods')} openHistory={() => nav('mods', 'history')} openMemory={() => nav('settings', 'java')} /></div>
   {:else if tab === 'mods'}
     <div class="full scroll"><Mods server={s} sub0={path} openConfigs={(key) => nav('configs', key)} /></div>
   {:else if tab === 'configs'}

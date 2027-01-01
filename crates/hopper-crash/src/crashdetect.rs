@@ -52,19 +52,61 @@ impl Env<'_> {
 /// Kept beside the instance until the next game that ends normally.
 pub const FILE: &str = ".hopper-crash.json";
 
-/// When a game here last ended without a crash (seconds since the epoch),
-/// beside the instance.
+/// When games here last worked (seconds since the epoch), beside the
+/// instance: a line per run, oldest first. A game's line is when it ended
+/// without a crash. A server's is when it started, once it said "Done (",
+/// then when that run ended (`open` until then).
 pub const GOOD_RUN_FILE: &str = ".hopper-good-run";
 
-/// Notes that a game (or server) here just ended normally: what's added or
-/// updated after it is new since the last game that worked.
-/// The file keeps the last [`GOOD_RUNS_KEPT`] times, one per line, so an
-/// older crash still finds the good start before it.
+/// One line of [`GOOD_RUN_FILE`].
+#[derive(Clone, Copy, PartialEq)]
+struct GoodRun {
+    at: i64,
+    /// A server's run: when it ended (`i64::MAX` while it runs). A crash up to
+    /// then is this run's own, so what led to it changed before `at`.
+    until: Option<i64>,
+}
+
+/// Notes that a game here just ended normally: what's added or updated after
+/// it is new since the last game that worked.
 pub fn mark_good_run(root: &Path) {
     let mut runs = good_runs(root);
-    runs.push(crate::time::now());
+    runs.push(GoodRun { at: crate::time::now(), until: None });
+    save_good_runs(root, &runs);
+}
+
+/// Notes that the server's start at `started` worked, whatever happens when
+/// it closes. Once per start: a restarted Hopper reads the console again.
+pub fn mark_good_start(root: &Path, started: i64) {
+    let mut runs = good_runs(root);
+    if runs.iter().any(|r| r.at == started && r.until.is_some()) {
+        return;
+    }
+    runs.push(GoodRun { at: started, until: Some(i64::MAX) });
+    save_good_runs(root, &runs);
+}
+
+/// Notes that the server's run that began at `started` has ended (nothing to
+/// note when it never finished starting).
+pub fn good_start_ended(root: &Path, started: i64) {
+    let mut runs = good_runs(root);
+    let Some(r) = runs.iter_mut().find(|r| r.at == started && r.until == Some(i64::MAX)) else { return };
+    r.until = Some(crate::time::now());
+    save_good_runs(root, &runs);
+}
+
+/// Keeps the last [`GOOD_RUNS_KEPT`], so an older crash still finds the good
+/// start before it.
+fn save_good_runs(root: &Path, runs: &[GoodRun]) {
     let from = runs.len().saturating_sub(GOOD_RUNS_KEPT);
-    let text: Vec<String> = runs[from..].iter().map(i64::to_string).collect();
+    let text: Vec<String> = runs[from..]
+        .iter()
+        .map(|r| match r.until {
+            None => r.at.to_string(),
+            Some(i64::MAX) => format!("{} open", r.at),
+            Some(t) => format!("{} {t}", r.at),
+        })
+        .collect();
     let _ = fs::write(root.join(GOOD_RUN_FILE), text.join("\n"));
 }
 
@@ -100,18 +142,20 @@ pub fn reached_title(root: &Path, started: i64) -> bool {
 const GOOD_RUNS_KEPT: usize = 20;
 
 /// Every good start noted, oldest first (a file from before the list has one).
-fn good_runs(root: &Path) -> Vec<i64> {
-    fs::read_to_string(root.join(GOOD_RUN_FILE)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect()
+fn good_runs(root: &Path) -> Vec<GoodRun> {
+    let line = |l: &str| {
+        let mut w = l.split_whitespace();
+        let at = w.next()?.parse().ok()?;
+        let until = w.next().map(|t| t.parse().unwrap_or(i64::MAX));
+        Some(GoodRun { at, until })
+    };
+    fs::read_to_string(root.join(GOOD_RUN_FILE)).unwrap_or_default().lines().filter_map(line).collect()
 }
 
-/// When the last game that worked ended, if Hopper saw one.
-pub fn last_good_run(root: &Path) -> Option<i64> {
-    good_runs(root).into_iter().max()
-}
-
-/// The last good start that ended before `t` (a crash's time).
+/// The last good start before `t` (a crash's time), not counting the run
+/// that crashed.
 pub fn good_run_before(root: &Path, t: i64) -> Option<i64> {
-    good_runs(root).into_iter().filter(|g| *g > 0 && *g < t).max()
+    good_runs(root).into_iter().filter(|g| g.at > 0 && g.at < t && g.until.is_none_or(|u| u < t)).map(|g| g.at).max()
 }
 
 /// Where "what changed" starts for a crash at `before`: the last good
@@ -1619,7 +1663,7 @@ pub fn story(root: &Path, c: &Crash, name: &dyn Fn(&str) -> String) -> Story {
     };
     timeline.push(Moment { when: at, text });
     if let Some(ch) = ch
-        && last_good_run(root).is_some_and(|t| t > 0 && t < ch.when)
+        && good_run_before(root, c.when).is_some_and(|t| t < ch.when)
     {
         timeline.push(Moment { when: "Before".into(), text: "The last start before the update worked.".into() });
     }
@@ -1676,6 +1720,9 @@ pub fn turn_off_offer(c: &Crash) -> Vec<&Suspect> {
 /// jar's name for people.
 pub fn verdict(c: &Crash, name: &dyn Fn(&Suspect) -> String) -> String {
     if c.stuck {
+        if c.kind == CrashKind::Memory {
+            return "Stuck start: out of memory".into();
+        }
         // A stuck start isn't a crash: say so first.
         let likely: Vec<String> = c.suspects.iter().filter(|s| s.certainty <= Certainty::Likely && !s.knock_on).map(|s| name(s)).collect();
         // More than three is too many to name, as on the card.
@@ -2099,7 +2146,7 @@ fn analyze(
     let mut index: Option<std::rc::Rc<crate::modindex::ModIndex>> = None;
     let mut get = || index.get_or_insert_with(|| std::rc::Rc::new(crate::modindex::ModIndex::load(root, mods))).clone();
     if engine {
-        let input = crate::crashengine::Input { text, log, root, mods, facts, history, added };
+        let input = crate::crashengine::Input { text, log, root, mods, facts, history, added, before };
         crate::crashengine::weigh(&input, &mut suspects, ids, &mut get);
     }
     // Once loading had failed, or the report's error came while the loader
@@ -3636,6 +3683,27 @@ mod tests {
         let c = from_report(&root, &path, &mods, ids).unwrap();
         let s = c.suspects.iter().find(|s| s.mod_id == "pens").unwrap();
         assert_eq!(s.partner.as_ref().map(|p| p.name.as_str()), Some("Zoo"), "{:?}", c.suspects);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_server_s_good_start_is_the_one_before_the_run_that_crashed() {
+        let root = std::env::temp_dir().join(format!("hopper-goodrun-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let now = crate::time::now();
+        // An older Hopper's file: one time a line.
+        fs::write(root.join(GOOD_RUN_FILE), (now - 9000).to_string()).unwrap();
+        mark_good_start(&root, now - 600);
+        // Read again by a restarted Hopper: still one start.
+        mark_good_start(&root, now - 600);
+        assert_eq!(good_runs(&root).len(), 2);
+        // It crashed while up: what changed before that start led to it.
+        assert_eq!(good_run_before(&root, now - 10), Some(now - 9000));
+        good_start_ended(&root, now - 600);
+        assert_eq!(good_run_before(&root, now - 10), Some(now - 9000));
+        // The next start hangs: the one before it worked.
+        assert_eq!(good_run_before(&root, now + 600), Some(now - 600));
         let _ = fs::remove_dir_all(&root);
     }
 

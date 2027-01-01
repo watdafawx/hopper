@@ -14,7 +14,8 @@ export const SERVER_LABELS = ['Java', 'Mod loader', 'Loading mods', 'Preparing t
 export const whileWhat = (stage) => (stage === 'world' ? 'while running' : 'while starting');
 
 /** What the ticker ends on, by case. */
-export function tickerEnd(verdict, headline) {
+export function tickerEnd(verdict, headline, memory = false) {
+  if (memory) return 'Stopped: out of memory';
   if (verdict.case === 'sure') return `Stopped: ${verdict.suspect.name}`;
   if (verdict.case === 'narrowed') return verdict.candidates.length === 1 ? `Stopped: ${verdict.candidates[0].name}?` : `One of ${verdict.candidates.length} mods`;
   return headline ? 'Stopped: a missing mod' : "A mod Hopper can't name";

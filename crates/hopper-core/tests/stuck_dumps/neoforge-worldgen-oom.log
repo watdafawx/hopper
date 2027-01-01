@@ -1,0 +1,14 @@
+[01Jan2027 01:44:19.787] [main/INFO] [cpw.mods.modlauncher.Launcher/MODLAUNCHER]: ModLauncher running: args [--launchTarget, forgeserver, --fml.neoForgeVersion, 21.1.269, --fml.fmlVersion, 4.0.46, --fml.mcVersion, 1.21.1, --fml.neoFormVersion, 20240808.144430, nogui]
+[01Jan2027 01:44:46.109] [main/INFO] [cpw.mods.modlauncher.LaunchServiceHandler/MODLAUNCHER]: Launching target 'forgeserver' with arguments [nogui]
+[01Jan2027 01:45:38.141] [modloading-worker-0/INFO] [com.dragon.mysticalagricultureplus.MixinCheck/]: [MAPLus] Mixins checked: 33, 0 with a missing target
+[01Jan2027 01:46:54.892] [Server thread/INFO] [net.minecraft.server.dedicated.DedicatedServer/]: Starting minecraft server version 1.21.1
+[01Jan2027 01:46:59.719] [Server thread/INFO] [net.minecraft.server.dedicated.DedicatedServer/]: Preparing level "world"
+[01Jan2027 01:47:20.141] [Server thread/INFO] [dev.corgitaco.featurerecycler.FeatureRecycler/]: Finished recycling features. Took 2275ms
+[01Jan2027 01:47:22.484] [Server thread/INFO] [dev.corgitaco.featurerecycler.FeatureRecycler/]: Finished recycling features. Took 2317ms
+[01Jan2027 01:49:25.246] [c2me-worker-10/ERROR] [net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager/]: Couldn't load structure remnantia:remnant_evoker_spire
+java.lang.OutOfMemoryError: Java heap space
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.datafixers.TypeRewriteRule.all(TypeRewriteRule.java:154) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.datafixers.types.Type.everywhere(Type.java:87) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.datafixers.TypeRewriteRule$Everywhere.rewrite(TypeRewriteRule.java:250) ~[datafixerupper-8.0.16.jar%23100!/:?]
+	at MC-BOOTSTRAP/datafixerupper@8.0.16/com.mojang.datafixers.types.Type.rewriteOrNop(Type.java:55) ~[datafixerupper-8.0.16.jar%23100!/:?]
+[01Jan2027 01:50:04.151] [c2me-worker-1/INFO] [dev.corgitaco.featurerecycler.FeatureRecycler/]: Finished recycling features. Took 4232ms

@@ -913,6 +913,7 @@ impl ServerLogsView {
                 None => crate::backups_view::open(store.clone(), root.clone(), w, cx),
             }) as Rc<dyn Fn(&mut Window, &mut App)>
         });
+        let (store_m, root_m) = (self.store.clone(), root.to_path_buf());
         let shown = crate::crash_card::Shown {
             root,
             crash: &c,
@@ -927,6 +928,7 @@ impl ServerLogsView {
             needs,
             updates_root: own_root,
             history,
+            memory: Rc::new(move |_, cx| store_m.update(cx, |_, cx| cx.emit(StoreEvent::ShowMemory(root_m.clone())))),
             peek: Rc::new(move |project, _, cx| {
                 if let Some(root) = pack_p.clone() {
                     store_p.update(cx, |_, cx| cx.emit(StoreEvent::Peek { root, project }));

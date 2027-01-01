@@ -18,6 +18,7 @@ test('the ticker ends on what Hopper can say', () => {
   assert.equal(tickerEnd({ case: 'narrowed', candidates: [{ name: 'A' }, { name: 'B' }, { name: 'C' }] }), 'One of 3 mods');
   assert.equal(tickerEnd({ case: 'narrowed', candidates: [{ name: 'A' }] }), 'Stopped: A?');
   assert.equal(tickerEnd({ case: 'unsure' }), "A mod Hopper can't name");
+  assert.equal(tickerEnd({ case: 'unsure' }, undefined, true), 'Stopped: out of memory');
 });
 
 test('the ticker shows the same few names every time', () => {

@@ -330,6 +330,8 @@ struct Shared {
     boot_last: Option<BootRecord>,
     /// This start's times are in `.hopper-boot.json`.
     boot_saved: bool,
+    /// This start is noted as one that worked ([`Shared::note_good_start`]).
+    good_noted: bool,
     /// The last start or stop that ended, and when (for "Started in 1m 32s").
     finished: Option<(Finished, Instant)>,
     /// A restart is under way: the stop, then the start.
@@ -395,7 +397,26 @@ impl Shared {
         for l in &lines {
             self.tracker.push(l.clone());
         }
+        self.note_good_start();
         (lines, read > 0)
+    }
+
+    /// When this run began, in unix seconds.
+    fn started_secs(&self) -> Option<i64> {
+        self.started_at?.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
+    }
+
+    /// The server said "Done (": the start worked, for crash help's "what
+    /// changed since". Not left for its stop: one that hangs while closing,
+    /// or is ended by hand, started fine all the same.
+    fn note_good_start(&mut self) {
+        if self.good_noted || !self.tracker.done {
+            return;
+        }
+        self.good_noted = true;
+        if let Some(t) = self.started_secs() {
+            crate::crashdetect::mark_good_start(&self.root, t);
+        }
     }
 
     /// A line of Hopper's in the console, in order with the server's.
@@ -980,6 +1001,7 @@ impl LocalServer {
             g.tracker = Tracker { boot: Boot::starting(Instant::now()), ..Default::default() };
             g.boot_last = BootHistory::load(&self.root).last().cloned();
             g.boot_saved = false;
+            g.good_noted = false;
             g.stdin = Some(stdin_w);
             g.log = Some(log);
             g.pid = Some(pid);
@@ -1050,6 +1072,7 @@ impl LocalServer {
             if crate::worldcheck::rebooted_since(info.started) {
                 crate::worldcheck::interrupted(&self.root, info.started);
             }
+            crate::crashdetect::good_start_ended(&self.root, info.started as i64);
             let _ = std::fs::remove_file(&run_file);
             #[cfg(unix)]
             ux::remove_fifo(&stdin_fifo(&self.root));
@@ -1070,6 +1093,7 @@ impl LocalServer {
             g.tracker = Tracker { boot: Boot::read_again(began), ..Default::default() };
             g.boot_last = BootHistory::load(&self.root).last().cloned();
             g.boot_saved = false;
+            g.good_noted = false;
             g.stdin = stdin;
             g.log = log;
             g.pid = Some(info.pid);
@@ -1318,10 +1342,9 @@ fn reap(g: &mut Shared) {
                 let _ = std::fs::remove_file(g.root.join(RUN_FILE));
                 #[cfg(unix)]
                 ux::remove_fifo(&stdin_fifo(&g.root));
-                // Stopped when asked, cleanly: the last start that worked,
-                // for crash help's "changed since" (see crashengine).
-                if g.stop_requested && code == Some(0) {
-                    crate::crashdetect::mark_good_run(&g.root);
+                // A crash from now on isn't this run's.
+                if let Some(t) = g.started_secs() {
+                    crate::crashdetect::good_start_ended(&g.root, t);
                 }
             }
         }
@@ -1914,6 +1937,28 @@ mod tests {
         let (s, dir) = hanging("crash", &[DONE, crash, STOPPING, SAVED]);
         assert!(wait_dead(&s, Duration::from_secs(20)), "{:?}", s.console());
         assert_eq!(s.state(), ServerState::Crashed(Some(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A start counts as good once the server says "Done (", even when it
+    /// never closes by itself and is killed; one killed before that doesn't.
+    #[cfg(windows)]
+    #[test]
+    fn a_start_that_finished_is_good_however_it_ends() {
+        let (s, dir) = hanging("good", &[DONE]);
+        assert!(wait_for(&s, DONE), "{:?}", s.console());
+        let started = s.started_at().unwrap().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        let later = started + 3600;
+        // Still up: a crash now is this run's own, so it isn't the good start before it.
+        assert_eq!(crate::crashdetect::good_run_before(&dir, later), None);
+        s.kill().unwrap();
+        assert_eq!(crate::crashdetect::good_run_before(&dir, later), Some(started));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let (s, dir) = hanging("not-good", &["[10:00:00] [Server thread/INFO]: Preparing level"]);
+        assert!(wait_for(&s, "[10:00:00] [Server thread/INFO]: Preparing level"), "{:?}", s.console());
+        s.kill().unwrap();
+        assert_eq!(crate::crashdetect::good_run_before(&dir, later), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

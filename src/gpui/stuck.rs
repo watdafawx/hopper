@@ -98,7 +98,7 @@ impl Store {
     /// `--mcp` only (`navigate {"stuck": "<instance name>"}`, "off" clears
     /// it): a made-up stuck report for an instance that isn't running, to
     /// see the chip and its popover without a game that really hangs.
-    pub fn preview_stuck(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub fn preview_stuck(&mut self, name: &str, out_of_memory: bool, cx: &mut Context<Self>) {
         self.stuck.reports.clear();
         if let Some(root) = self.instances().iter().find(|i| i.name == name).map(|i| i.root.clone()) {
             let report = StuckReport {
@@ -106,6 +106,7 @@ impl Store {
                 when: hopper::time::now(),
                 headline: format!("{name} looks stuck while loading mods (no progress for 4 min, CPU idle)"),
                 summary: "Made up for a screenshot.".into(),
+                out_of_memory,
                 ..StuckReport::default()
             };
             self.stuck.reports.insert(root, report);
@@ -143,6 +144,20 @@ fn top(r: &StuckReport) -> Option<&hopper::crashdetect::Suspect> {
     r.suspects.iter().find(|x| !x.knock_on)
 }
 
+/// The notice's line when no mod is behind it.
+const OUT_OF_MEMORY: &str = "It ran out of memory";
+
+/// The notice's main button when it ran out of memory: a restart alone
+/// would only run out again.
+fn memory_button(store: &Entity<Store>, root: &Path, fit: notice_slot::Fit) -> Button {
+    let (st, rt) = (store.clone(), root.to_path_buf());
+    notice_slot::main_button(Button::new("stuck-memory").small(), fit)
+        .icon(IconName::MemoryStick)
+        .label("Change memory")
+        .tooltip("It won't finish on its own; give it more memory, then restart it")
+        .on_click(move |_, _, cx| st.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::ShowMemory(rt.clone()))))
+}
+
 /// "<mod> [Likely]"; the reason is in its tooltip.
 fn blamed(id: &'static str, link: AnyElement, s: &hopper::crashdetect::Suspect, cx: &App) -> AnyElement {
     let why = SharedString::from(s.why.clone());
@@ -169,7 +184,7 @@ pub fn stuck_bar<V: 'static>(
     let r = s.stuck(root)?.clone();
     let confirming = s.stuck.confirm.contains_key(root);
     let title = r.headline.split(" (").next().unwrap_or(&r.headline).to_string();
-    let subject = top(&r).map(|x| format!("{} ({})", r.name_of(x), x.certainty.label()));
+    let subject = top(&r).map(|x| format!("{} ({})", r.name_of(x), x.certainty.label())).or(r.out_of_memory.then(|| OUT_OF_MEMORY.to_string()));
     let what = top(&r).map(|x| blamed("stuck-blamed", crate::logs::mod_ref(store, root, &x.file_name, "stuck-top", cx), x, cx));
     // The strip's own line: the same mod with its icon, opening its page.
     let line = top(&r).map(|x| blamed("stuck-blamed-line", crate::logs::mod_ref(store, root, &x.file_name, "stuck-top-line", cx), x, cx));
@@ -198,19 +213,23 @@ pub fn stuck_bar<V: 'static>(
                 })
             }));
     } else {
-        n = n
-            .primary(move |fit| {
-                notice_slot::main_button(Button::new("stuck-restart").small(), fit)
-                    .icon(IconName::RotateCcw)
-                    .label(if fit.narrow { "Restart…" } else { "Stop and start again…" })
-                    .tooltip("It won't finish on its own; starting again usually gets past it")
-                    .on_click(move |_, _, cx| {
-                        st.update(cx, |s, cx| {
-                            s.stuck.confirm.insert(rt.clone(), None);
-                            cx.notify();
-                        })
-                    })
+        let again = move |b: Button, fit: notice_slot::Fit| {
+            b.icon(IconName::RotateCcw).label(if fit.narrow { "Restart…" } else { "Stop and start again…" }).on_click(move |_, _, cx| {
+                st.update(cx, |s, cx| {
+                    s.stuck.confirm.insert(rt.clone(), None);
+                    cx.notify();
+                })
             })
+        };
+        n = if r.out_of_memory {
+            let (st, rt) = (store.clone(), root.to_path_buf());
+            n.primary(move |fit| memory_button(&st, &rt, fit)).action_fit(move |fit| again(Button::new("stuck-restart").small().outline(), fit))
+        } else {
+            n.primary(move |fit| {
+                again(notice_slot::main_button(Button::new("stuck-restart").small(), fit), fit).tooltip("It won't finish on its own; starting again usually gets past it")
+            })
+        };
+        n = n
             .action(Button::new("stuck-see").small().outline().label("See why →").on_click(move |_, w, cx| see(dump.clone(), w, cx)))
             // Not a dismiss: it asks again in 5 minutes if still stuck.
             .action(
@@ -302,7 +321,7 @@ pub fn server_stuck_bar(
     }
     let doing = r.headline.split(" looks stuck ").nth(1).and_then(|t| t.split(" (").next()).unwrap_or("while starting");
     let title = format!("{} looks stuck {doing}", file_name(root));
-    let subject = top(&r).map(|x| format!("{} ({})", r.name_of(x), x.certainty.label()));
+    let subject = top(&r).map(|x| format!("{} ({})", r.name_of(x), x.certainty.label())).or(r.out_of_memory.then(|| OUT_OF_MEMORY.to_string()));
     let what = top(&r).map(|x| blamed("stuck-blamed", widgets::mod_name("srv-stuck-top", r.name_of(x), None, cx).into_any_element(), x, cx));
     let rel = dump_rel(&r);
     let ctl = control.clone();
@@ -310,13 +329,19 @@ pub fn server_stuck_bar(
     let n = Notice::new("srv-stuck", Tier::Stop, title)
         .icon(IconName::Clock)
         .since(r.when)
-        .subject(subject.unwrap_or_default())
-        .primary(move |fit| {
-            notice_slot::main_button(Button::new("srv-stuck-restart").small(), fit)
-                .icon(IconName::RotateCcw)
-                .label("Restart server…")
-                .on_click(move |_, window, cx| ctl.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx)))
-        })
+        .subject(subject.unwrap_or_default());
+    let again = move |b: Button| {
+        b.icon(IconName::RotateCcw)
+            .label("Restart server…")
+            .on_click(move |_, window, cx| ctl.update(cx, |c, cx| c.request(hopper::panel::PanelAction::Restart, window, cx)))
+    };
+    let n = if r.out_of_memory {
+        let (st, rt) = (store.clone(), root.to_path_buf());
+        n.primary(move |fit| memory_button(&st, &rt, fit)).action(again(Button::new("srv-stuck-restart").small().outline()))
+    } else {
+        n.primary(move |fit| again(notice_slot::main_button(Button::new("srv-stuck-restart").small(), fit)))
+    };
+    let n = n
         .action(Button::new("srv-stuck-see").small().outline().label("See why →").on_click(move |_, w, cx| see(rel.clone(), w, cx)))
         // Not a dismiss: it asks again if the server is still stuck.
         .action(

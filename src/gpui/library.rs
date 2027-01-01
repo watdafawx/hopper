@@ -809,6 +809,13 @@ impl LibraryView {
         self.settings.update(cx, |s, cx| s.jump_to_minecraft(cx));
     }
 
+    /// Opens an instance on its Settings tab, at Memory.
+    pub fn open_memory(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        self.select(root, cx);
+        self.set_tab(InstTab::Settings, cx);
+        self.settings.update(cx, |s, cx| s.jump_to_memory(cx));
+    }
+
     /// Picks the instance `delta` places up or down the list.
     pub fn step_instance(&mut self, delta: isize, cx: &mut Context<Self>) {
         let list: Vec<PathBuf> = self.ordered(cx).into_iter().flat_map(|(_, l)| l).collect();

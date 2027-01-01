@@ -282,7 +282,7 @@ message. Each leaves a plain-words fact on the mod: the card's "Why?" list.
 | "Too early" message (`No model for layer`, `not initialized`, `Registry is already frozen`…), the thrower reached through an event, and below it, above the game's startup frame (`Minecraft.<init>`…), another mod's own code or injected handler | that mod +45, the thrower −20 |
 | Same message, set off by the window changing size (`Window.onFramebufferResize`) while the first load hadn't finished (report's "Last reload": `initial`, `Finished: No`), and no mod's code below it changed the window (`crashengine::resized_too_early`) | the thrower +15; mods only below the resize (Ixeris replaying the event): "only passed it on"; advice: leave the window alone until the title screen |
 | A file another program holds, a full disk, access denied (`crashsigs::environment`) | every mod down to 20 (Possible), the card's advice says what to do |
-| Added or updated after the last game that worked (`.hopper-good-run`, written when a game ends without a crash or a server stops cleanly) | +15 |
+| Added or updated after the last game that worked (`.hopper-good-run`, written when a game ends without a crash or a server finishes starting) | +15 |
 
 Certainty from the total: 90+ Certain; 40+ and at least 1.5× the next one
 Likely; else Possible. A mod no general rule weighed keeps the older rule's
@@ -464,3 +464,25 @@ not its id.
 
 Rough size: phase 1 is about a day with tests; phases 2 and 3 are about half
 a day each.
+
+## A stuck start that ran out of memory (2027-01-01: built; `stuckstart.rs`)
+
+Case: a NeoForge 1.21.1 server making a new world ran out of heap in
+DataFixerUpper. `Type.rewrite` never completes its shared future when it
+throws, so four other world workers waited in it forever, and the Server
+thread waited for the chunk. Hopper said "a mod Hopper can't name", stage
+"Mod loader".
+
+- **The log decides, not the threads.** The watch notes `OutOfMemoryError`
+  in the lines of this launch (heap only: Metaspace, direct buffers and "no
+  more threads" aren't fixed by a bigger heap). Threads waiting in
+  `Type.rewrite` alone prove nothing.
+- **No mod is named.** The dump's header says "Out of memory: ...", which
+  `stuckfile` reads as `CrashKind::Memory`. The card's and the notice's
+  main button is Change memory (a restart alone runs out again).
+- **A hung start's log ends before its dump**, so the lookup for crash reports
+  (a log written at or after the report) never found it, and every stuck
+  server's stage read "Mod loader". `runlog::for_stuck` takes latest.log then.
+
+Tests: `out_of_memory_while_making_the_world_is_the_cause`
+(`neoforge-worldgen-oom.*`).

@@ -120,6 +120,8 @@ pub struct Shown<'a> {
     pub updates_root: Option<PathBuf>,
     /// Opens History (See what changed).
     pub history: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    /// Opens the memory setting (Change memory, when it ran out).
+    pub memory: Rc<dyn Fn(&mut Window, &mut App)>,
     /// Opens a mod's page beside the card.
     pub peek: Rc<dyn Fn(u64, &mut Window, &mut App)>,
     pub info: &'a dyn Fn(&str, &App) -> ModInfo,
@@ -388,6 +390,7 @@ fn load_bar(card: &Card, s: &Shown, play: Option<String>, cx: &App) -> AnyElemen
         Verdict::Sure { suspect } => format!("Stopped: {}", name_of(s, suspect, cx)),
         Verdict::Narrowed { candidates, .. } if candidates.len() > 1 => format!("Stopped: one of {} mods", candidates.len()),
         Verdict::Narrowed { candidates, .. } => format!("Stopped: most likely {}", name_of(s, &candidates[0], cx)),
+        Verdict::Unsure if card.memory => "Stopped: out of memory".to_string(),
         Verdict::Unsure if card.headline.is_some() => "Stopped: a missing mod".to_string(),
         Verdict::Unsure => "Stopped: a mod Hopper can't name".to_string(),
     };
@@ -618,6 +621,18 @@ fn answer<V: CardHost>(this: &mut V, card: &Card, s: &Shown, k: &str, needs: Opt
                 .child(tiles)
                 .children(needs)
                 .child(narrowed_buttons(this, card, s, k, candidates, act_on.as_deref(), cx))
+                .into_any_element()
+        }
+        // No mod to turn off, and no changes to undo: the fix is more memory.
+        Verdict::Unsure if card.memory => {
+            let open = s.memory.clone();
+            let change = Button::new("crash-card-memory").primary().icon(IconName::MemoryStick).label("Change memory").on_click(move |_, w, cx| open(w, cx));
+            v_flex()
+                .gap_4()
+                .child(div().text_xl().font_semibold().whitespace_normal().child(format!("The {what} ran out of memory.")))
+                .child(div().text_sm().text_color(theme.muted_foreground).whitespace_normal().child(unsure_line(card, s.crash)))
+                .child(h_flex().gap_3().flex_wrap().items_center().child(change).child(ai_button(this, s, k, false, cx)))
+                .children(ai_note(this, s, k, cx))
                 .into_any_element()
         }
         Verdict::Unsure => {
@@ -1354,7 +1369,7 @@ fn details<V: CardHost>(this: &mut V, card: &Card, s: &Shown, cx: &mut Context<V
                 )
         });
         let box_ = v_flex().px_4().py_1().rounded(theme.radius_lg).bg(theme.secondary).children(rows);
-        parts.push(section(next(), if sure { "Why Hopper is sure" } else { "Why Hopper isn't sure" }, box_, cx));
+        parts.push(section(next(), if sure || card.memory { "Why Hopper is sure" } else { "Why Hopper isn't sure" }, box_, cx));
     }
     // 2 What it took down.
     let k = &card.knock_ons;

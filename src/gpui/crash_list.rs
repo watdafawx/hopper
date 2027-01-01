@@ -402,9 +402,10 @@ fn list_reports(root: &Path, mut known: HashMap<(String, i64), Verdicts>, server
                 let v = c
                     .map(|c| {
                         // The card's sureness, for the row's chip (the card's words).
-                        let card = hopper::crashdetect::card(root, &c).verdict;
-                        let sure = (card.sureness(), card.candidates().len());
-                        (hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name)), hopper::crashdetect::row_context(&c), Some(sure))
+                        // Out of memory has none: the cause is known, and it's no mod.
+                        let card = hopper::crashdetect::card(root, &c);
+                        let sure = (!card.memory).then(|| (card.verdict.sureness(), card.verdict.candidates().len()));
+                        (hopper::crashdetect::verdict(&c, &|s| hopper::crashdetect::jar_name(&mods, &s.file_name)), hopper::crashdetect::row_context(&c), sure)
                     })
                     .unwrap_or_default();
                 known.insert(key, v.clone());

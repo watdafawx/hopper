@@ -134,9 +134,11 @@ type Verdicts = std::collections::HashMap<(std::path::PathBuf, u64, u64), (Strin
 static VERDICTS: std::sync::LazyLock<std::sync::Mutex<Verdicts>> = std::sync::LazyLock::new(Default::default);
 
 /// The case a card is in and what a list row's chip says for it.
-fn row_chip(v: &hopper_core::crashdetect::Verdict) -> (&'static str, String) {
+/// Out of memory has none: the cause is known, and it's no mod.
+fn row_chip(card: &hopper_core::crashdetect::Card) -> (&'static str, String) {
     use hopper_core::crashdetect::Verdict;
-    match v {
+    match &card.verdict {
+        _ if card.memory => ("", String::new()),
         Verdict::Sure { .. } => ("sure", "Sure".into()),
         Verdict::Narrowed { candidates, .. } if candidates.len() == 1 => ("narrowed", "Most likely".into()),
         Verdict::Narrowed { candidates, .. } => ("narrowed", format!("One of {}", candidates.len())),
@@ -183,7 +185,7 @@ async fn crashes(State(app): State<Arc<App>>, headers: HeaderMap, method: Method
                         let v = hopper_core::crashdetect::server_report(&e.root, &p)
                             .map(|c| {
                                 let v = hopper_core::crashdetect::verdict(&c, &|s| hopper_core::crashdetect::jar_name(&mods, &s.file_name));
-                                let (case, chip) = row_chip(&hopper_core::crashdetect::card(&e.root, &c).verdict);
+                                let (case, chip) = row_chip(&hopper_core::crashdetect::card(&e.root, &c));
                                 (v, hopper_core::crashdetect::row_context(&c), case, chip)
                             })
                             .unwrap_or_default();

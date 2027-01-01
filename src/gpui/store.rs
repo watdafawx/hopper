@@ -302,6 +302,8 @@ pub enum StoreEvent {
     ShowInstance(PathBuf),
     /// Open an instance's Settings tab (its Group sync block is at the top).
     ShowSettings(PathBuf),
+    /// Open an instance's or a server's settings at its memory.
+    ShowMemory(PathBuf),
     /// Files in an instance's content folder changed outside Hopper: the
     /// tab showing them reads them again.
     DiskContent(PathBuf, hopper::disk_watch::Area),

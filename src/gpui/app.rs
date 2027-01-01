@@ -526,6 +526,19 @@ impl AppView {
                     this.library.update(cx, |l, cx| l.open_settings(root, cx));
                     this.go(Page::Library, cx);
                 }
+                StoreEvent::ShowMemory(root) => {
+                    let root = root.clone();
+                    if this.store.read(cx).server(&root).is_some() {
+                        this.servers.update(cx, |s, cx| {
+                            s.pick(root, cx);
+                            s.open_settings_page("java", window, cx);
+                        });
+                        this.go(Page::Servers, cx);
+                    } else {
+                        this.library.update(cx, |l, cx| l.open_memory(root, cx));
+                        this.go(Page::Library, cx);
+                    }
+                }
                 StoreEvent::Peek { root, project } => {
                     let (root, project) = (root.clone(), *project);
                     let here = this.page == Page::Servers && this.servers.update(cx, |s, cx| s.take_peek(&root, project, cx));

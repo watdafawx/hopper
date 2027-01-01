@@ -1700,7 +1700,7 @@ impl ServersView {
     }
 
     /// Settings, on one of its pages (the header's version, Schedule's sleep).
-    fn open_settings_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_settings_page(&mut self, page: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.picked.clone() else { return };
         self.set_tab(TAB_SETTINGS, cx);
         self.settings_for(&root, window, cx);

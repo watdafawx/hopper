@@ -61,6 +61,8 @@ pub enum Phase {
     Starting,
     LoadingMods,
     LoadingResources,
+    /// A server, making or loading its world.
+    PreparingWorld,
 }
 
 impl Phase {
@@ -70,6 +72,7 @@ impl Phase {
             Phase::Starting => "while starting",
             Phase::LoadingMods => "while loading mods",
             Phase::LoadingResources => "while loading resources",
+            Phase::PreparingWorld => "while preparing the world",
         }
     }
 }
@@ -83,6 +86,8 @@ pub struct Progress {
     recent: VecDeque<u64>,
     recent_set: HashSet<u64>,
     phase: Phase,
+    /// Java said it ran out of heap during this start.
+    out_of_memory: bool,
     partial: String,
     /// The game's start (unix seconds) while the log's first line is still
     /// to come and has to show it's this launch's ([`Progress::launch_log`]).
@@ -121,6 +126,12 @@ fn starts_launch(first: &str, started: i64) -> bool {
     FIRST_LINE_SECS.contains(&d)
 }
 
+/// Java ran out of heap. Its other out-of-memory errors (Metaspace, direct
+/// buffers, no more threads) aren't fixed by giving it more.
+fn out_of_heap(line: &str) -> bool {
+    line.contains("java.lang.OutOfMemoryError") && !["Metaspace", "Compressed class space", "irect buffer", "native thread"].iter().any(|o| line.contains(o))
+}
+
 /// Lines a game writes only once it's loaded: joining a server or a world.
 fn past_loading(line: &str) -> bool {
     line.contains("Connecting to ") && line.contains("ConnectScreen")
@@ -153,6 +164,7 @@ impl Progress {
             recent: VecDeque::new(),
             recent_set: HashSet::new(),
             phase: Phase::Starting,
+            out_of_memory: false,
             partial: String::new(),
             first_of: None,
             last_line: String::new(),
@@ -210,6 +222,7 @@ impl Progress {
         } else if line.contains("Sound engine started") || past_loading(line) {
             self.loaded = true;
         }
+        self.out_of_memory |= out_of_heap(line);
         let msg = message(line);
         let h = hash(msg);
         if self.recent_set.contains(&h) {
@@ -224,7 +237,11 @@ impl Progress {
         }
         self.last_progress = now;
         self.last_line = msg.chars().take(200).collect();
-        if line.contains("[modloading-worker") {
+        if self.phase == Phase::PreparingWorld {
+            // The last step of a server's start: nothing goes back from it.
+        } else if self.server && line.contains("Preparing level") {
+            self.phase = Phase::PreparingWorld;
+        } else if line.contains("[modloading-worker") {
             self.phase = Phase::LoadingMods;
         } else if line.contains("Reloading ResourceManager") || line.contains("Created: ") {
             self.phase = Phase::LoadingResources;
@@ -291,9 +308,25 @@ pub struct Stall {
     pub cores: f32,
     pub phase: Phase,
     pub last_line: String,
+    pub server: bool,
+    /// Its log has Java's out-of-memory error: the cause, whatever the
+    /// thread dump shows waiting.
+    pub out_of_memory: bool,
 }
 
 impl Stall {
+    /// What a start that ran out of memory shows instead of a reading of its
+    /// threads: they wait for work the error ended, whoever's it was. `heap`:
+    /// its `-Xmx` in MB, when known.
+    fn memory_reading(&self, heap: Option<u32>) -> Option<Reading> {
+        let had = heap.map(|mb| format!(" ({})", crate::perf::advisor::gb_text(mb))).unwrap_or_default();
+        let (what, who) = if self.server { ("server", "it") } else { ("game", "this instance") };
+        self.out_of_memory.then(|| Reading {
+            summary: format!("The {what} ran out of memory{had} {}, and can't continue. Give {who} more memory and start again.", self.phase.words()),
+            ..Default::default()
+        })
+    }
+
     /// "no progress for 2 min, CPU idle"
     pub fn words(&self) -> String {
         let m = self.quiet_secs / 60;
@@ -366,7 +399,7 @@ impl Watch {
             return None; // quiet but working
         }
         self.fired = true;
-        Some(Stall { quiet_secs: quiet, cores, phase: self.progress.phase(), last_line: self.progress.last_line.clone() })
+        Some(Stall { quiet_secs: quiet, cores, phase: self.progress.phase(), last_line: self.progress.last_line.clone(), server: self.progress.server, out_of_memory: self.progress.out_of_memory })
     }
 }
 
@@ -813,6 +846,9 @@ pub struct StuckReport {
     pub no_dump: Option<String>,
     /// CPU over the quiet time, percent of the whole machine.
     pub cpu_pct: f32,
+    /// It ran out of memory (`summary` says so): no suspects.
+    #[serde(default)]
+    pub out_of_memory: bool,
 }
 
 impl StuckReport {
@@ -845,6 +881,19 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     sys.process(p)?.exe().map(Path::to_path_buf)
 }
 
+/// The `-Xmx` a running Java was started with, in MB.
+fn heap_mb(pid: u32) -> Option<u32> {
+    let mut sys = sysinfo::System::new();
+    let p = sysinfo::Pid::from_u32(pid);
+    sys.refresh_processes_specifics(
+        sysinfo::ProcessesToUpdate::Some(&[p]),
+        true,
+        sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always),
+    );
+    // The last one on the line is the one Java uses.
+    sys.process(p)?.cmd().iter().rev().find_map(|a| crate::hosting::jvm::parse_mb(a.to_str()?.strip_prefix("-Xmx")?))
+}
+
 /// Takes and reads a thread dump of the stuck start in `root` (its mods in
 /// `root/mods`), saves it beside the crash reports, and says what it found.
 /// Slow (a second or more, longer the first time a big pack's jars are
@@ -865,6 +914,7 @@ pub fn investigate(root: &Path, name: &str, pid: u32, stall: &Stall, now: i64) -
         when: now,
         headline: format!("{name} looks stuck {} ({})", stall.phase.words(), stall.words()),
         cpu_pct: stall.cores / cores * 100.0,
+        out_of_memory: stall.out_of_memory,
         ..Default::default()
     };
     let dump = process_exe(pid).ok_or_else(|| NoDump("Hopper couldn't find the game's Java.".into())).and_then(|java| take_dump(pid, &java));
@@ -895,6 +945,7 @@ pub fn investigate(root: &Path, name: &str, pid: u32, stall: &Stall, now: i64) -
             Reading { summary: "It won't say why without a thread dump.".into(), ..Default::default() }
         }
     };
+    let reading = stall.memory_reading(heap_mb(pid)).unwrap_or(reading);
     report.summary = reading.summary.clone();
     report.names = reading.suspects.iter().map(|s| crate::crashdetect::jar_name(&mods_dir, &s.file_name)).collect();
     report.suspects = reading.suspects.clone();
@@ -968,10 +1019,11 @@ pub fn save_dump(root: &Path, name: &str, stall: &Stall, reading: &Reading, dump
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}{}.txt", crate::stuckfile::PREFIX, crate::time::file_stamp(now)));
     let mut head = format!(
-        "---- Hopper: stuck start ----\n{name} looks stuck {} ({}: {:.2} of a core).\n{}\n",
+        "---- Hopper: stuck start ----\n{name} looks stuck {} ({}: {:.2} of a core).\n{}{}\n",
         stall.phase.words(),
         stall.words(),
         stall.cores,
+        if stall.out_of_memory { format!("{}: ", crate::stuckfile::MEMORY) } else { String::new() },
         reading.summary
     );
     if !reading.cycle.is_empty() {
@@ -1241,7 +1293,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let threads = parse_dump(&fixture("neoforge-clinit-deadlock.txt"));
         let r = read(&threads, &tnp_owner(&tnp_class, &no_id));
-        let stall = Stall { quiet_secs: 960, cores: 0.1, phase: Phase::LoadingMods, last_line: "x".into() };
+        let stall = Stall { quiet_secs: 960, cores: 0.1, phase: Phase::LoadingMods, last_line: "x".into(), server: false, out_of_memory: false };
         let p = save_dump(&dir, "TNP", &stall, &r, "Full thread dump", 1_700_000_000).unwrap();
         assert!(crate::stuckfile::is_stuck(&p));
         let c = crate::stuckfile::read(&p, false).unwrap();
@@ -1253,6 +1305,67 @@ mod tests {
         assert!(c.suspects.iter().any(|s| s.knock_on && s.file_name == "toomanyrecipeviewers-0.9.2.jar"));
         assert!(c.advice.starts_with("Two mods are waiting on each other"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A server's start that hung, from `log` and the world-making dump: the
+    /// stall its watch saw, and the card of the dump it saved.
+    fn hung_server(tag: &str, log: &str) -> (Stall, crate::crashdetect::Crash, crate::crashdetect::Card) {
+        let dir = std::env::temp_dir().join(format!("hopper-stuck-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        let path = dir.join("logs/latest.log");
+        std::fs::write(&path, log).unwrap();
+        let mut w = Watch::new(&path, true, 0, false);
+        w.read_log(0);
+        let stall = (0..=200).step_by(5).find_map(|t| w.check(t, Some(t as u64 * 50), StallSettings::default())).expect("must fire");
+        let r = stall.memory_reading(Some(12 * 1024)).unwrap_or_else(|| read(&parse_dump(&fixture("neoforge-worldgen-oom.txt")), &tnp_owner(&tnp_class, &no_id)));
+        let p = save_dump(&dir, "Survival", &stall, &r, "Full thread dump", 1_700_000_000).unwrap();
+        // The log's last line came minutes before the dump, as in a real hang.
+        let start = hopper_crash::runlog::first_time(log).unwrap() as u64;
+        for (f, after) in [(&path, 385), (&p, 780)] {
+            let t = std::time::UNIX_EPOCH + Duration::from_secs(start + after);
+            std::fs::File::options().write(true).open(f).unwrap().set_modified(t).unwrap();
+        }
+        let c = crate::stuckfile::read(&p, true).unwrap();
+        let card = crate::crashdetect::card(&dir, &c);
+        let _ = std::fs::remove_dir_all(&dir);
+        (stall, c, card)
+    }
+
+    #[test]
+    fn out_of_memory_while_making_the_world_is_the_cause() {
+        use crate::crashdetect::{CrashKind, Stage, Verdict};
+        // A real NeoForge server, 2027-01-01: one worker ran out of heap in
+        // DataFixerUpper, and four others wait for its result forever.
+        let log = fixture("neoforge-worldgen-oom.log");
+        let (stall, c, card) = hung_server("oom", &log);
+        assert!(stall.out_of_memory);
+        assert_eq!(c.kind, CrashKind::Memory);
+        assert!(c.headline.starts_with("Survival looks stuck while preparing the world"), "{}", c.headline);
+        assert_eq!(c.advice, "The server ran out of memory (12 GB) while preparing the world, and can't continue. Give it more memory and start again.");
+        assert!(c.suspects.is_empty(), "{:?}", c.suspects);
+        assert!(card.memory && matches!(card.verdict, Verdict::Unsure));
+        assert_eq!(card.stage, Stage::Menu);
+        assert_eq!(card.stage.label(true), "Preparing the world");
+
+        // The same waiting threads without the error prove nothing.
+        let at = log.find("[01Jan2027 01:49:25").unwrap();
+        let (stall, c, card) = hung_server("no-oom", &log[..at]);
+        assert!(!stall.out_of_memory);
+        assert_eq!(c.kind, CrashKind::Unknown);
+        assert!(!card.memory);
+        assert!(!c.suspects.iter().any(|s| s.certainty <= Certainty::Likely), "{:?}", c.suspects);
+        assert_eq!(card.stage, Stage::Menu, "its log says Preparing level");
+    }
+
+    #[test]
+    fn only_a_full_heap_asks_for_more_memory() {
+        assert!(out_of_heap("java.lang.OutOfMemoryError: Java heap space"));
+        assert!(out_of_heap("Caused by: java.lang.OutOfMemoryError: GC overhead limit exceeded"));
+        assert!(!out_of_heap("java.lang.OutOfMemoryError: unable to create native thread: possibly out of memory"));
+        assert!(!out_of_heap("java.lang.OutOfMemoryError: Metaspace"));
+        let stall = Stall { quiet_secs: 90, cores: 0.1, phase: Phase::LoadingMods, last_line: String::new(), server: false, out_of_memory: true };
+        assert_eq!(stall.memory_reading(None).unwrap().summary, "The game ran out of memory while loading mods, and can't continue. Give this instance more memory and start again.");
     }
 
     #[test]

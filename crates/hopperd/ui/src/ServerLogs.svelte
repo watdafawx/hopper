@@ -21,7 +21,7 @@
 
   /** sub: 'crashes' | 'latest' | 'debug'; go(sub) changes it. */
   import { canShareLog } from './lib/nodes.js';
-  let { server, sub = 'crashes', go, onShare, openFile, openMods, openHistory } = $props();
+  let { server, sub = 'crashes', go, onShare, openFile, openMods, openHistory, openMemory } = $props();
 
   const SUBS = [
     ['crashes', 'Crash reports'],
@@ -266,7 +266,7 @@
         {#if picked}
           <!-- A report the card can't draw still gets a card, never an empty side. -->
           <svelte:boundary onerror={(e) => console.error('crash card', e)}>
-            <div class="cardw"><CrashCard {server} path={picked} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} {openHistory} /></div>
+            <div class="cardw"><CrashCard {server} path={picked} times={timesOf(pickedRow)} fixes={picked === list?.[0]?.path && settled} onPeek={(m) => ((projectPeek = null), (peek = m))} onProject={(p) => ((peek = null), (projectPeek = p))} {onShare} {openFile} {openHistory} {openMemory} /></div>
             {#snippet failed(error)}
               <div class="card col">
                 <b class="small">Hopper couldn't show this report</b>

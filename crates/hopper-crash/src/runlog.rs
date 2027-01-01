@@ -122,6 +122,19 @@ pub fn for_report(root: &Path, written: i64) -> Option<RunLog> {
     Some(RunLog { rel: format!("logs/{name}"), text })
 }
 
+/// The log of the start whose thread dump was saved at `written`. A start
+/// that hangs writes nothing more, so unlike a crash's its log ends before
+/// the dump; with no later start, that is latest.log.
+pub fn for_stuck(root: &Path, written: i64) -> Option<RunLog> {
+    for_report(root, written).or_else(|| {
+        let rel = "logs/latest.log".to_string();
+        let p = root.join(&rel);
+        modified_secs(&p).filter(|t| *t < written)?;
+        let text = read_text(&p)?;
+        first_time(&text).is_none_or(|start| start <= written).then_some(RunLog { rel, text })
+    })
+}
+
 /// The log of the start before the one in `rel` ("logs/latest.log" or a
 /// packed one): what the game had on last time.
 pub fn previous(root: &Path, rel: &str) -> Option<RunLog> {
@@ -207,6 +220,13 @@ mod tests {
         assert!(for_report(&root, base + 1200).is_none());
         // Nor is the log of a start that began a minute after the report.
         assert!(for_report(&root, base + 1940).is_none());
+        // A start that hung wrote its last line minutes before its dump.
+        assert!(for_report(&root, base + 3400).is_none());
+        assert!(for_stuck(&root, base + 3400).unwrap().is_latest());
+        // Started again since: its log was packed away then.
+        assert_eq!(for_stuck(&root, base + 2200).unwrap().rel, "logs/2026-11-05-2.log.gz");
+        // Its log is gone: a later start's isn't it.
+        assert!(for_stuck(&root, base + 1200).is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

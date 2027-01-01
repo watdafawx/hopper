@@ -24,7 +24,7 @@ Code: `crates/hopper-crash/src/crashverdict.rs` (rules, no app), app side in
 | `crashdetect::ai_files(root, &crash, keep_names, player) -> AiFiles` | hopper-core | The two texts Copy for AI uploads. |
 | `crashdetect::ai_prompt(server, report_url, log_url) -> String` | hopper-core | The text Copy for AI puts on the clipboard. |
 | `crashdetect::mclogs_raw(url)` | hopper-core | `https://mclo.gs/<id>` -> `https://api.mclo.gs/1/raw/<id>`. |
-| `crashdetect::good_run_before(root, t)`, `last_good_run`, `mark_good_run` | hopper-crash | `.hopper-good-run` now keeps the last 20 good starts, one per line (old one-line files still read). |
+| `crashdetect::good_run_before(root, t)`, `mark_good_run`, `mark_good_start`, `good_start_ended` | hopper-crash | `.hopper-good-run` keeps the last 20 good starts, one per line (old one-line files still read). A game's line is when it ended without a crash. A server's is when it started, written once it says "Done (", and then when that run ended, so a crash never counts its own start as the good one before it. |
 
 `Card` and everything in it is `Serialize + Deserialize`: Hopper Server can
 return it as JSON from a crash route as it is.

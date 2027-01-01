@@ -869,6 +869,7 @@ impl LogsView {
         };
         let (store_p, root_p) = (self.store.clone(), root.to_path_buf());
         let (store_h, root_h) = (self.store.clone(), root.to_path_buf());
+        let (store_m, root_m) = (self.store.clone(), root.to_path_buf());
         let shown = crate::crash_card::Shown {
             root,
             crash: c,
@@ -883,6 +884,7 @@ impl LogsView {
             needs: self.needs_rows(root, c, cx),
             updates_root: Some(root.to_path_buf()),
             history: Some(Rc::new(move |w, cx| crate::backups_view::open(store_h.clone(), root_h.clone(), w, cx))),
+            memory: Rc::new(move |_, cx| store_m.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::ShowMemory(root_m.clone())))),
             peek: Rc::new(move |project, _, cx| {
                 let root = root_p.clone();
                 store_p.update(cx, |_, cx| cx.emit(crate::store::StoreEvent::Peek { root, project }));

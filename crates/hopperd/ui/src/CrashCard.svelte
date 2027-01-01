@@ -8,7 +8,7 @@
   // `path` is the report under the server folder; `fixes` is true for the
   // newest crash of a stopped server (an old report is read-only).
   import { untrack } from 'svelte';
-  import { AlertTriangle, Bot, Bug, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileText, History, Info, Minus, Plus, Power, PowerOff, RefreshCw, Share2, Trash2, Undo2, ArrowUp, X } from '@lucide/svelte';
+  import { AlertTriangle, Bot, Bug, Check, ChevronDown, ChevronRight, Copy, Download, ExternalLink, FileText, History, Info, MemoryStick, Minus, Plus, Power, PowerOff, RefreshCw, Share2, Trash2, Undo2, ArrowUp, X } from '@lucide/svelte';
   import { api, post } from './lib/api.js';
   import { say } from './lib/toast.svelte.js';
   import { copyText } from './lib/browse.js';
@@ -29,7 +29,7 @@
 
   // onPeek(mod): an installed mod's panel; onProject({source, id}): a mod the server doesn't have, as its site
   // lists it. times: {n, first} when this failure came more than once.
-  let { server, path, fixes = false, times = null, onPeek, onProject = null, onShare, openFile, openHistory } = $props();
+  let { server, path, fixes = false, times = null, onPeek, onProject = null, onShare, openFile, openHistory, openMemory } = $props();
 
   const sid = $derived(server.id);
   const base = $derived(`/servers/${encodeURIComponent(server.id)}`);
@@ -120,7 +120,7 @@
   const stageIx = $derived(Math.max(0, STAGES.indexOf(card?.stage)));
   const modCount = $derived(on.length);
   const labelOf = (i) => (i === 2 && stageIx === 2 && modCount ? `Loading ${modCount.toLocaleString()} ${modCount === 1 ? "mod" : "mods"}` : labels[i]);
-  const ticker = $derived(card ? [...passing(on.map((m) => m.name)).map((n) => `Loading ${n}…`), tickerEnd(verdict, card.headline)] : []);
+  const ticker = $derived(card ? [...passing(on.map((m) => m.name)).map((n) => `Loading ${n}…`), tickerEnd(verdict, card.headline, card.memory)] : []);
   // The bar plays the first time this crash is shown in this browser (0.7 s, beside the answer); never again.
   const playKey = $derived(`${data?.when ?? ''}.${card?.report ?? path}`);
   let playing = $state(false);
@@ -693,6 +693,18 @@
         {@render switchBlock()}
         {#if failed.length}<p class="note">{failed.length === 1 ? '1 other mod' : `${failed.length} other mods`} failed only because of the first error. Leave {failed.length === 1 ? 'it' : 'them'} on.</p>{/if}
       </div>
+    {:else if card.memory}
+      <!-- No mod to turn off, and no changes to undo: the fix is more memory. -->
+      <div class="answer">
+        <div class="said">
+          <h2>The server ran out of memory.</h2>
+          <p class="muted sub">{note}</p>
+        </div>
+        <div class="row acts">
+          <button class="btn pri" onclick={openMemory}><MemoryStick size={14} />Change memory</button>
+          {@render copyButton(false)}
+        </div>
+      </div>
     {:else}
       <div class="answer">
         <div class="said">
@@ -740,7 +752,7 @@
     {#if details}
       <div class="details">
         <section>
-          <h3>{verdict.case === 'sure' ? 'Why Hopper is sure' : "Why Hopper isn't sure"}</h3>
+          <h3>{verdict.case === 'sure' || card.memory ? 'Why Hopper is sure' : "Why Hopper isn't sure"}</h3>
           <ul class="proof">
             {#each card.evidence as ev (ev.check)}
               <li><span class="mark" class:yes={ev.yes} aria-label={ev.yes ? 'Yes' : 'No'}>{#if ev.yes}<Check size={12} strokeWidth={3} />{:else}<X size={12} strokeWidth={3} />{/if}</span><div class="et"><b>{ev.title}</b><span class="muted">{ev.text}</span></div></li>

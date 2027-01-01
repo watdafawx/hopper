@@ -53,6 +53,8 @@ pub struct Input<'a> {
     pub history: &'a [HistorySet],
     /// When each jar was added (file name -> seconds), as the instance noted.
     pub added: &'a std::collections::HashMap<String, i64>,
+    /// When it crashed.
+    pub before: i64,
 }
 
 /// One History entry, as the rules read it: when it was made and the
@@ -597,7 +599,7 @@ pub fn weigh(
     }
 
     // Mods added or updated since the last game that worked.
-    if let Some(good) = crate::crashdetect::last_good_run(inp.root) {
+    if let Some(good) = crate::crashdetect::good_run_before(inp.root, inp.before) {
         let added = inp.added;
         let sets: Vec<&HistorySet> = inp.history.iter().filter(|s| s.when > good).collect();
         for c in cands.iter_mut().filter(|c| c.score >= POSSIBLE) {
