@@ -110,6 +110,29 @@ export function exactTime(secs) {
   return !m ? `${r}s` : r ? `${m}m ${r}s` : `${m}m`;
 }
 
+/** What a server's header says on its second line while it starts or stops:
+ * { text, time, tone: 'start' | 'stop' | 'bad', percent }, or null. The same
+ * words as desktop's (Progress::line in hosting/progress.rs). */
+export function progressLine(s) {
+  const p = s?.progress;
+  if (!p) {
+    // A panel that doesn't say how far it is.
+    if (s?.state === 'stopping') return { text: 'Stopping…', time: '', tone: 'stop', percent: 0 };
+    if (s?.state === 'starting') return s.boot ? { text: s.boot.label, time: bootLeft(s.boot), tone: s.boot.slow ? 'stop' : 'start', percent: s.boot.percent } : { text: 'Starting…', time: '', tone: 'start', percent: 0 };
+    return null;
+  }
+  const line = (text, time, tone) => ({ text, time, tone, percent: p.percent });
+  if (p.stuck) return line('Nothing has happened for a while', p.ends_in_secs != null ? `Hopper ends Java in ${exactTime(p.ends_in_secs)}` : p.short, 'bad');
+  if (p.kind === 'stop') return line(p.label, `${exactTime(p.elapsed_secs)} so far`, 'stop');
+  const quiet = s.state === 'starting' && s.stuck?.headline;
+  if (quiet) {
+    const t = /no progress for ([^,)]+)/.exec(quiet)?.[1];
+    return line(p.label, t ? `no progress for ${t}` : 'no progress', 'stop');
+  }
+  if (p.slow) return line(p.label, 'taking longer than usual', 'stop');
+  return line(p.label, p.left_secs != null ? `about ${shortTime(p.left_secs)} left` : `${exactTime(p.elapsed_secs)} so far`, 'start');
+}
+
 /** "45s", "1m 20s", "3m": rounded like the server list says it. */
 export function shortTime(secs) {
   const step = secs < 60 ? 5 : secs < 600 ? 10 : 60;

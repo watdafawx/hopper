@@ -10,7 +10,7 @@
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
-  import { bytes, uptime, xmx, stateText, stateKey, stateTip, bootLeft, memTitle, loaderText, booting } from './lib/format.js';
+  import { bytes, uptime, xmx, stateText, stateKey, stateTip, memTitle, loaderText, booting, progressLine } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
   import { copyText } from './lib/browse.js';
   import { plural } from './lib/worlds.js';
@@ -41,7 +41,7 @@
   import Worlds from './Worlds.svelte';
   import Addr from './Addr.svelte';
   import ServerAlerts from './ServerAlerts.svelte';
-  import Progress from './Progress.svelte';
+  import ProgressLine from './ProgressLine.svelte';
   import HeroDrift from './HeroDrift.svelte';
   import { panelSrc } from './lib/panelfiles.svelte.js';
   import { kick, jobStarted, jobEnded } from './lib/heroDrift.js';
@@ -184,54 +184,21 @@
     say((await copyText(text)) ? `Copied ${what}` : `Couldn't copy ${what}`, false);
   }
 
-  // The tabs, in desktop's order for a Hopper Server's servers.
-  const TABS = [
-    ['console', 'Console', SquareTerminal],
-    ['logs', 'Logs & crashes', Stethoscope],
-    ['files', 'Files', FolderOpen],
-    ['mods', 'Mods', Puzzle],
-    ['configs', 'Configs', FileCog],
-    ['worlds', 'Worlds', Globe],
-    ['datapacks', 'Data packs', Database],
-    ['players', 'Players', Users],
-    ['backups', 'Backups', Archive],
-    ['schedule', 'Schedule', Clock],
-    ['settings', 'Settings', Settings2],
+  // The side list: the server's pages in desktop's order and groups (servers.rs).
+  const GROUPS = [
+    ['', [['console', 'Console', SquareTerminal], ['logs', 'Logs & crashes', Stethoscope], ['players', 'Players', Users]]],
+    ['Content', [['mods', 'Mods', Puzzle], ['configs', 'Configs', FileCog], ['datapacks', 'Data packs', Database], ['files', 'Files', FolderOpen]]],
+    ['World', [['worlds', 'Worlds', Globe], ['backups', 'Backups', Archive]]],
+    ['Manage', [['schedule', 'Schedule', Clock], ['settings', 'Settings', Settings2]]],
   ];
+  const TABS = GROUPS.flatMap(([, list]) => list);
+  // What a start or stop says on the header's second line, and the pill's colour with it.
+  const underWay = $derived(s ? progressLine(s) : null);
   // Looked at: Logs & crashes' dot goes.
   $effect(() => {
     if (tab === 'logs') markSeen(id);
   });
   const onTab = (t) => (t === 'files' ? filesTab : tab === t);
-
-  // Narrow: the last tabs fold into "More (N)", as the desktop's do. The open tab, and Logs &
-  // crashes while it has a crash to show, never fold. Every tab is also drawn in a hidden row,
-  // to know how wide it is.
-  const TAB_GAP = 20;
-  const MORE_W = 96;
-  let navW = $state(0);
-  let measureW = $state(0);
-  let measure = $state(null);
-  let sizes = $state([]);
-  let moreTabs = $state(false);
-  $effect(() => {
-    measureW;
-    online;
-    if (measure) sizes = [...measure.children].map((c) => c.getBoundingClientRect().width);
-  });
-  const folded = $derived.by(() => {
-    const n = TABS.length;
-    const avail = navW - 36;
-    if (avail <= 0 || sizes.length !== n) return [];
-    const pin = TABS.map(([t]) => onTab(t) || (t === 'logs' && unseen(id)));
-    const fold = [];
-    const width = () => {
-      const kept = sizes.filter((_, i) => !fold.includes(i));
-      return kept.reduce((a, b) => a + b, 0) + TAB_GAP * Math.max(kept.length - 1, 0) + (fold.length ? MORE_W + TAB_GAP : 0);
-    };
-    for (let i = n - 1; i >= 0 && width() > avail; i--) if (!pin[i]) fold.push(i);
-    return fold.sort((a, b) => a - b);
-  });
 
   // The header backdrop bends toward the new tab, and quickens on Start/Stop/Restart and while a start or stop runs.
   let prevTab = -1;
@@ -353,40 +320,38 @@
         <span class="pencil"><Pencil size={16} /></span>
       </button>
     {/if}
-    <div class="ttl" bind:clientWidth={ttlW}>
-      <div class="row chips">
+    <div class="ttl">
+      <div class="row chips" bind:clientWidth={ttlW}>
         <h2 title="{s.name}\n{s.path}">{s.name}</h2>
-        <svelte:element this={pillRun ? 'button' : 'span'} class="chip state {stateKey(s)}" title={pillTip} onclick={pillRun?.onclick}><span class="dot {stateKey(s)}"></span>{stateText(s)}{s.boot && !s.progress ? ` · ${s.boot.label}` : ''}{alive && !s.progress ? ` · ${uptime(s.uptime_secs)}` : ''}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</svelte:element>
+        <svelte:element this={pillRun ? 'button' : 'span'} class="chip state {stateKey(s)}" class:going={underWay?.tone === 'start'} class:ending={underWay?.tone === 'stop'} class:bad={underWay?.tone === 'bad'} title={pillTip} onclick={pillRun?.onclick}><span class="dot {stateKey(s)}"></span>{underWay ? stateText(s).replace(/ \d+%$/, '') : stateText(s)}{s.exit_code != null ? ` · exit ${s.exit_code}` : ''}</svelte:element>
         {#if s.sending}<button class="chip warn" title="Its files are being sent to another panel. It can't start until that's done. Click to see how far it got." onclick={() => openMove(s)}>Sending</button>
         {:else if packJobs.byId[s.id]}{@const pj = packJobs.byId[s.id]}<span class="chip acc packup" title="{pj.detail || 'Updating'}. Its toast says how it ended."><span class="spinner"></span>Updating{pj.to ? ` to ${shortVersions(packCheck?.pack?.current?.name || '', pj.to)[1]}` : ''}{pj.progress != null ? ` · ${Math.floor(pj.progress * 100)}%` : ''}</span>{:else if packShort}<button class="chip acc packup" title="{packCheck.pack.name}: {packNewer.length} newer version{packNewer.length === 1 ? '' : 's'}. Review the changelog and update." onclick={() => openUpdate()}><PackagePlus size={12} />Pack update {packShort[0]} → {packShort[1]}</button>{/if}
         <SyncChip chips={headChips} room={ttlW > 0 ? Math.max(1, ttlW - 330) : 0} />
       </div>
       <!-- Facts as in desktop's header: icon, then the value; the folder is in the "…" menu. -->
-      <div class="facts small">
-        {#if s.version}<button class="fact vlink" title="Change Minecraft version (Settings › Version)" onclick={() => nav('settings', 'version')}><span class="fi g"><Box size={13} /></span><span class="ft">Minecraft {s.version}</span></button>{/if}
-        {#if s.loader}<svelte:element this={hasLoader ? 'button' : 'span'} class="fact ldr" class:vlink={hasLoader} title={hasLoader ? 'Loader versions and changelog' : undefined} onclick={hasLoader ? () => (loaderOpen = true) : undefined}><span class="fi o"><Blocks size={13} /></span><span class="ft">{loaderText(s.loader)}</span></svelte:element>{/if}
-        {#if packCheck?.pack}<button class="fact vlink pk" title="{packCheck.pack.name}: versions and changelogs" onclick={openVersions}><span class="fi b"><Tag size={13} /></span><span class="ft">{packCheck.pack.current.name}</span></button>{/if}
+      <div class="second small">
+      {#if underWay}
+        <ProgressLine server={s} line={underWay} />
+      {:else}
+      <div class="facts">
         <span class="fact muted soft">
           <span class="fi"><Globe size={13} /></span>
           {#if s.addresses?.length}<span class="mono ft adr" title={s.addresses.join(', ')}>{s.addresses[0]}{s.addresses.length > 1 ? ` +${s.addresses.length - 1}` : ''}</span><button class="cpi" title="Copy the address" aria-label="Copy the address" onclick={() => copyOf(s.addresses[0], s.addresses[0])}><Copy size={12} /></button>{/if}<span class="mono ft">:{s.port}</span>
         </span>
+        {#if s.version}<button class="fact vlink" title="Change Minecraft version (Settings › Version)" onclick={() => nav('settings', 'version')}><span class="fi g"><Box size={13} /></span><span class="ft">Minecraft {s.version}</span></button>{/if}
+        {#if s.loader}<svelte:element this={hasLoader ? 'button' : 'span'} class="fact ldr" class:vlink={hasLoader} title={hasLoader ? 'Loader versions and changelog' : undefined} onclick={hasLoader ? () => (loaderOpen = true) : undefined}><span class="fi o"><Blocks size={13} /></span><span class="ft">{loaderText(s.loader)}</span></svelte:element>{/if}
+        {#if packCheck?.pack}<button class="fact vlink pk" title="{packCheck.pack.name}: versions and changelogs" onclick={openVersions}><span class="fi b"><Tag size={13} /></span><span class="ft">{packCheck.pack.current.name}</span></button>{/if}
         {#if s.state === 'running' && !panel}<span class="fact"><span class="fi"><Gauge size={13} /></span><ServerAlerts server={s} part="fact" /></span>{/if}
+        {#if s.state === 'running'}<span class="fact soft"><span class="fi"><Clock size={13} /></span><span class="ft">{`Up ${uptime(s.uptime_secs)}`}</span></span>{/if}
         {#if stateKey(s) === 'sleeping' && s.wakes_on_join}<span class="fact sleep soft"><span class="ft">Wakes when someone joins</span></span>{/if}
       </div>
-      {#if s.progress}
-        <!-- How far a start or stop has got; the server list shows players the same. -->
-        <Progress server={s} kill={false} />
-      {:else if s.state === 'starting' && s.boot}
-        <div class="boot" title={s.boot.steps.map((x) => `${x.state === 'done' ? '✔' : x.state === 'now' ? '▶' : '·'} ${x.label}`).join('\n')}>
-          <div class="bar" class:b={!s.boot.slow} class:slow={s.boot.slow}><i style="width: {s.boot.percent}%"></i></div>
-          <span class="tiny muted">{bootLeft(s.boot)}</span>
-        </div>
       {/if}
+      </div>
     </div>
     <div class="row acts">
       <HistoryButton {id} onOpen={() => nav('mods', 'history')} />
       <div class="morewrap">
-        <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; moreTabs = false; more = !more; }}><Ellipsis size={15} /></button>
+        <button class="btn icon ghost" title="More" aria-haspopup="menu" aria-expanded={more} onclick={(e) => { e.stopPropagation(); playerMenu = null; more = !more; }}><Ellipsis size={15} /></button>
         {#if more}
           <div class="popover menu drop" role="menu">
             <button class="menu-item" role="menuitem" disabled={lookOnly()} onclick={backUpNow}><Archive size={13} />Back up now</button>
@@ -423,35 +388,19 @@
     <Notice id="srv-restart" tier="choice" icon={RotateCw} title="Restart the server to apply the changes" primary={session.role === 'viewer' ? null : restartBtn} details={restartList} onclose={() => (restartHidden = true)} />
   {/if}
 
-  <nav class="tabs" bind:clientWidth={navW}>
-    <div class="trow">
-      {#each TABS as [t, label, Icon], i (t)}
-        {#if !folded.includes(i)}
-          <button class:tab-sel={onTab(t)} title={label} onclick={() => nav(t)}><Icon size={14} /><span class="lb">{label}</span>{#if t === 'logs' && tab !== 'logs' && unseen(id)}<i class="dot" title="A crash you haven't looked at"></i>{/if}{t === 'players' && online != null ? ` ${online}` : ''}</button>
-        {/if}
+  <div class="withside">
+  <nav class="side" aria-label="Server pages">
+    {#each GROUPS as [group, list] (group)}
+      {#if group}<div class="gh"><span>{group}</span></div>{/if}
+      {#each list as [t, label, Icon] (t)}
+        {@const dot = t === 'logs' && tab !== 'logs' && unseen(id)}
+        <button class="si" class:row-sel={onTab(t)} class:row-hover={!onTab(t)} aria-current={onTab(t) ? 'page' : undefined} title={dot ? `${label}: a crash you haven't looked at` : label} onclick={() => nav(t)}>
+          <Icon size={15} /><span class="lb">{label}</span>{#if dot}<i class="dot"></i>{/if}{#if t === 'players' && online != null}<span class="n">{online}</span>{/if}
+        </button>
       {/each}
-    </div>
-    {#if folded.length}
-      <div class="morewrap">
-        <button class="more-tabs" aria-haspopup="menu" aria-expanded={moreTabs} onclick={(e) => { e.stopPropagation(); more = false; playerMenu = null; moreTabs = !moreTabs; }}>More ({folded.length})<ChevronDown size={13} /></button>
-        {#if moreTabs}
-          <div class="popover menu drop" role="menu">
-            {#each folded as i (i)}
-              {@const [t, label, Icon] = TABS[i]}
-              <button class="menu-item" role="menuitem" onclick={() => ((moreTabs = false), nav(t))}><Icon size={13} />{label}{t === 'players' && online != null ? ` ${online}` : ''}</button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
-    <div class="tclip" aria-hidden="true"><div class="tmeasure" bind:this={measure} bind:clientWidth={measureW}>
-      {#each TABS as [t, label, Icon] (t)}
-        <button tabindex="-1"><Icon size={14} /><span class="lb">{label}</span>{t === 'logs' && unseen(id) ? '    ' : ''}{t === 'players' && online != null ? ` ${online}` : ''}</button>
-      {/each}
-    </div></div>
+    {/each}
   </nav>
-
-
+  <div class="page">
   {#if tab === 'files'}
     <div class="full"><Files server={s} {path} go={(p) => nav('files', p)} openFile={(p) => nav('edit', p)} openTrash={() => nav('trash')} /></div>
   {:else if tab === 'edit'}
@@ -519,6 +468,8 @@
     {/if}
   </div>
   {/if}
+  </div>
+  </div>
   <!-- Under the content, never over it: the list above only gets shorter while a notice is up. -->
   <NoticeDock {notices} key={id} />
 {/if}
@@ -534,7 +485,7 @@
   </div>
 {/if}
 
-<svelte:window onclick={() => { more = false; moreTabs = false; playerMenu = null; }} onkeydown={(e) => { if (e.key === 'Escape') { more = false; moreTabs = false; playerMenu = null; } }} />
+<svelte:window onclick={() => { more = false; playerMenu = null; }} onkeydown={(e) => { if (e.key === 'Escape') { more = false; playerMenu = null; } }} />
 
 
 {#if relaySetup && s}<VpsRelaySetup server={s} onClose={() => (relaySetup = false)} />{/if}
@@ -546,18 +497,22 @@
 {#if s && session.owner}<RemoveServer bind:this={removal} server={s} bind:inRoot={deletable} />{/if}
 <style>
   .pad { padding: 18px; }
-  /* One line at any width, as desktop's header: chips and facts ellipsize,
-     then the power buttons drop their words; the actions never move down. */
-  .head { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 18px 12px; container: shead / inline-size; }
+  /* Two lines of a set height, as desktop's header (server_head.rs): the name, state and buttons,
+     then the facts, or what a start or stop is doing over the whole width. Nothing moves as the
+     server goes up and down. */
+  .head { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-rows: 30px 24px; align-content: center; column-gap: 14px; row-gap: 4px; height: 78px; flex: none; padding: 0 18px; container: shead / inline-size; }
   .head > :global(*:not(.drift)) { position: relative; z-index: 1; }
-  .ttl { flex: 1; min-width: 0; }
+  .head > :global(.ic), .change-icon { grid-row: 1 / 3; align-self: center; }
+  .ttl { display: contents; }
+  .chips { grid-column: 2; grid-row: 1; }
+  .second { grid-column: 2 / 4; grid-row: 2; display: flex; align-items: center; min-width: 0; position: relative; z-index: 1; }
+  .chips { position: relative; z-index: 2; }
   /* The icon is its own "Change icon" button: a pencil over it says so. */
   .change-icon { display: grid; flex: none; padding: 0; border: 0; background: none; border-radius: var(--radius); cursor: pointer; }
   .change-icon > :global(*) { grid-area: 1 / 1; }
   .pencil { display: grid; place-items: center; border-radius: var(--radius); background: #0009; color: #fff; opacity: 0; }
   .change-icon:hover .pencil, .change-icon:focus-visible .pencil { opacity: 1; }
-  /* By the title, so a progress bar growing the header doesn't move them. */
-  .acts { flex: none; align-self: flex-start; margin-top: 7px; }
+  .head > .acts { grid-column: 3; grid-row: 1; flex: none; z-index: 2; }
   /* Start and Stop are one slot of a set width, so nothing moves as the server goes up and down. */
   .acts .pwr { min-width: 84px; justify-content: center; }
   .acts .kill:not(:disabled) { color: var(--red-text); }
@@ -575,67 +530,54 @@
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }
     .acts .pwr { min-width: 0; }
-    /* Narrow: what the server is doing is never cut. The name keeps the first
-       line (ellipsized when it alone is too long) and the state drops under it
-       whole, wrapping its own words if they are still too long. */
-    .chips { flex-wrap: wrap; gap: 2px 8px; }
-    .chips h2 { max-width: 100%; }
-    .chips > .chip.state { flex: none; max-width: 100%; overflow: visible; white-space: normal; }
   }
   .wrap { flex-wrap: wrap; }
   h2 { font-size: 17px; font-weight: 700; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sleep { color: var(--t-gold); }
-  .boot { display: flex; align-items: center; gap: 10px; margin-top: 7px; max-width: 520px; }
-  .boot .bar { flex: 1; min-width: 80px; }
-  .boot .bar.slow i { background: var(--gold); }
+  /* The pill has its line's colour: blue while it starts, amber while it stops, red when it hangs. */
+  .chip.state.going { color: var(--ink-blue); background: var(--blue-dim); }
+  .chip.state.going .dot { background: var(--blue); }
+  .chip.state.ending { color: var(--ink-gold); background: var(--gold-dim); }
+  .chip.state.ending .dot { background: var(--gold); }
+  .chip.state.bad { color: var(--ink-red); background: var(--red-dim); }
+  .chip.state.bad .dot { background: var(--red); }
   .packup { cursor: pointer; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
   .packup:hover { filter: brightness(1.2); }
-  .facts { display: flex; flex-wrap: nowrap; align-items: center; color: var(--subtle); margin-top: 2px; min-width: 0; overflow: hidden; }
-  /* The 16px between facts sits inside each fact, not as a gap: a fact that has
-     given up all its room then takes its spacing with it. */
-  .facts > .fact + .fact > :first-child { margin-left: 16px; }
-  /* Every fact ends in "…" instead of being cut mid-word. A flex row hands its
-     shortage out by shrink factor × size, so the least important give way
-     first: the address and the sleep note (1000), then the pack version, the
-     loader, and last the Minecraft version. */
-  .facts > .fact { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
-  .facts > .fact.ldr { flex-shrink: 2; }
-  .facts > .fact.pk { flex-shrink: 4; }
-  .facts > .fact.soft { flex-shrink: 1000; }
+  /* Whole facts or none: one with no room wraps onto a hidden second line, from the end. */
+  .facts { display: flex; flex-wrap: wrap; align-items: center; column-gap: 16px; height: 24px; line-height: 24px; color: var(--subtle); min-width: 0; overflow: hidden; }
+  .facts > .fact { flex: 0 1 auto; max-width: 100%; height: 24px; overflow: hidden; white-space: nowrap; }
   .ft { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .facts > .fact.muted .adr { flex-shrink: 1000; }
   .fact { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: inherit; }
   .fi { display: inline-flex; color: var(--muted); flex: none; }
   .fi.g { color: var(--t-green); } .fi.o { color: var(--t-gold); } .fi.b { color: var(--t-blue); }
   .cpi { display: inline-flex; align-items: center; padding: 3px 4px; margin-left: -2px; border-radius: var(--radius-sm); color: var(--muted); }
   .cpi:hover { background: var(--raise); color: var(--text); }
   .vlink:hover { color: var(--t-acc); }
-  /* Narrow: the facts take as many lines as they need instead of shrinking to stubs.
-     Down here so it wins over the one-line rules above. */
-  @container shead (max-width: 620px) {
-    .facts { flex-wrap: wrap; gap: 2px 16px; }
-    .facts > .fact { flex: none; max-width: 100%; }
-    .facts > .fact.soft { flex: 0 1 auto; }
-    .facts > .fact + .fact > :first-child { margin-left: 0; }
+  /* The server's pages down the side (desktop's server_nav.rs); icons only where the page is narrow. */
+  .withside { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--line); container: spage / inline-size; }
+  .page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding-top: 14px; }
+  .side { width: 200px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); padding: 8px 10px; }
+  .si { display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 10px; border-radius: var(--radius); color: var(--subtle); text-align: left; white-space: nowrap; position: relative; }
+  .si.row-sel { color: var(--text); font-weight: 500; }
+  .si :global(svg) { flex: none; color: var(--muted); }
+  .si.row-sel :global(svg) { color: var(--t-acc); }
+  .si .lb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .si .n { font-size: 11.5px; color: var(--muted); }
+  .si .dot { width: 7px; height: 7px; background: var(--red); }
+  .gh { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--muted); }
+  @container spage (max-width: 900px) {
+    .side { width: 52px; padding: 8px; }
+    .si { justify-content: center; padding: 0; }
+    .si .lb, .si .n, .gh span { display: none; }
+    .si .dot { position: absolute; top: 5px; right: 5px; }
+    .gh { padding: 0; height: 1px; margin: 6px 0; background: var(--line); }
   }
-  .tabs { display: flex; align-items: center; gap: 20px; padding: 0 18px; border-bottom: 1px solid var(--line); margin-bottom: 14px; position: relative; }
-  .trow { display: flex; gap: 20px; flex: 1; min-width: 0; overflow-x: auto; }
-  /* The hidden tab measuring row is wider than the page; clip it in a zero-size box so it adds nothing to the scroll width. */
-  .tclip { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; }
-  .tmeasure { visibility: hidden; pointer-events: none; display: flex; gap: 20px; width: max-content; }
-  .more-tabs { display: inline-flex; align-items: center; gap: 4px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
-  .more-tabs:hover { color: var(--text); }
-  .tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 9px 0; color: var(--subtle); font-weight: 500; white-space: nowrap; }
-  .tabs button:hover { color: var(--text); }
-  .tabs button :global(svg) { color: var(--muted); }
-  .tabs button.tab-sel :global(svg) { color: var(--t-acc); }
   .morewrap { position: relative; }
   .drop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; }
   .menu-item.bad { color: var(--red-text); }
   .menu-item:disabled { opacity: .45; cursor: default; background: none; }
   .pmenu { position: fixed; z-index: 80; }
-  .tabs .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--red); margin-left: 6px; }
   .full { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 18px 18px; }
   .full.scroll { overflow: auto; display: block; }
   .split { flex: 1; min-height: 0; display: flex; gap: 14px; padding: 0 18px 18px; }
@@ -654,7 +596,7 @@
   /* Stacked: the page scrolls as one column. Without this, .main and .rail
      keep their shrunk flex heights and the console and relay card spill over
      the rail below them. */
-  @media (max-width: 900px) {
+  @container spage (max-width: 780px) {
     .split { flex-direction: column; overflow-y: auto; }
     .main { flex: none; min-height: auto; overflow: visible; }
     .rail { width: auto; flex: none; overflow: visible; }
