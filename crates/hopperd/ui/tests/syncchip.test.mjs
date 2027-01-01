@@ -5,7 +5,7 @@ import { serverLook, merged, plan, maxLevel, levelFor, attentionLook, restartLoo
 test('server words match desktop', () => {
   assert.equal(serverLook({ kind: 'differ', mods: 3 }).label, '3 mods differ');
   assert.equal(serverLook({ kind: 'differ', mods: 1 }).short, '1 differs');
-  assert.equal(serverLook({ kind: 'in-sync' }, 'Skyblock Server').label, 'In sync with Skyblock Server');
+  assert.equal(serverLook({ kind: 'in-sync' }, 'Skyblock Server').label, 'Mods in sync with Skyblock Server');
   assert.equal(serverLook({ kind: 'working', work: 'pushing' }, 'X').label, 'Pushing to X');
   const f = serverLook({ kind: 'failed' });
   assert.ok(f.fixed && f.tone === 'bad');

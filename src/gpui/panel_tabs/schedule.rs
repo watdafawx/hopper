@@ -398,9 +398,9 @@ impl Render for ScheduleTab {
         // A server on this PC follows its schedule through Hopper itself.
         let here = self.target.as_ref().is_some_and(|t| t.local.is_some());
         let startup = form().child(
-            Field::new().label(if here { "With Hopper" } else { "With the panel" }).child(
+            Field::new().label(if here { "With Hopper" } else { "With Hopper Server" }).child(
                 Switch::new("sched-start-with-panel")
-                    .label(if here { "Start this server when Hopper starts" } else { "Start this server when the panel starts" })
+                    .label(if here { "Start this server when Hopper starts" } else { "Start this server when Hopper Server starts" })
                     .checked(self.sched.start_with_hopper)
                     .on_change(cx.listener(|this, v: &bool, _, cx| {
                         this.sched.start_with_hopper = *v;

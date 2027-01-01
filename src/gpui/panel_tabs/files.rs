@@ -539,7 +539,7 @@ impl FilesTab {
                     again,
                     None,
                 ),
-                other => this.note = Some(Err(format!("The panel answered \"{other}\"."))),
+                other => this.note = Some(Err(format!("Hopper Server answered \"{other}\"."))),
             }
         });
         cx.notify();

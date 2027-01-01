@@ -94,7 +94,7 @@ pub fn rows(t: &Target, store: &Entity<Store>, alive: bool, cx: &mut Context<Set
                 if alive {
                     "Stop the server first."
                 } else {
-                    "Remove from panel keeps the folder. Delete moves it to the panel's deleted servers for 30 days."
+                    "Remove keeps the folder. Delete moves it to Hopper Server's deleted servers for 30 days."
                 },
             ))
             .child(remove)
@@ -138,7 +138,7 @@ pub(crate) fn ask_remove(t: Target, store: Entity<Store>, name: String, window: 
                     confirm(
                         window,
                         cx,
-                        format!("Remove {name} in the panel"),
+                        format!("Remove {name} in Hopper Server"),
                         hopper::hopperd::cant_manage_text(&panel, "remove"),
                         "Open in browser",
                         false,
@@ -153,13 +153,13 @@ pub(crate) fn ask_remove(t: Target, store: Entity<Store>, name: String, window: 
 }
 
 fn confirm_remove(t: Target, store: Entity<Store>, name: String, window: &mut Window, cx: &mut App) {
-    let body = "The folder stays as it is. Add it again any time with New server › Folder in the panel.".to_string();
+    let body = "The folder stays as it is. Add it again any time with New server › Folder in Hopper Server.".to_string();
     confirm(
         window,
         cx,
-        format!("Remove {name} from the panel?"),
+        format!("Remove {name} from Hopper Server?"),
         body,
-        "Remove from panel",
+        "Remove from Hopper Server",
         true,
         move |window, cx| {
             let (t, store, name) = (t.clone(), store.clone(), name.clone());
@@ -173,7 +173,7 @@ fn confirm_remove(t: Target, store: Entity<Store>, name: String, window: &mut Wi
                         let n = match r {
                             Ok(_) => {
                                 store.update(cx, |s, _| s.rediscover_servers());
-                                Notification::success(format!("{name} is off the panel. Its folder is untouched."))
+                                Notification::success(format!("{name} is off Hopper Server. Its folder is untouched."))
                             }
                             Err(e) => Notification::error(hopper::plain_error::plain(format!("{e:#}"))),
                         };

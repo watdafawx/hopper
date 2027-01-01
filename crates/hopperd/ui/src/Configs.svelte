@@ -20,12 +20,14 @@
   import { jump } from './lib/files.svelte.js';
   import { rightClear } from './lib/rightclear.js';
   import { say } from './lib/toast.svelte.js';
+  import { busyWord } from './lib/format.js';
 
   let { server, path = '', go } = $props();
   // The live feed hands over a new `server` object every second; effects key on the id.
   const sid = $derived(server.id);
+
   // A running server reads saved settings when it restarts (as on desktop).
-  const running = $derived(['running', 'starting'].includes(server.state));
+  const busy = $derived(busyWord(server));
 
   let error = $state('');
   let query = $state('');
@@ -188,8 +190,8 @@
     </label>
   </div>
 
-  {#if running}
-    <div class="rnote small"><Info size={14} />The server is running. Settings you save here apply when it restarts.</div>
+  {#if busy}
+    <div class="rnote small"><Info size={14} />The server is {busy}. Settings you save here apply when it restarts.</div>
   {/if}
   {#if players?.differs}
     <div class="pnote small">

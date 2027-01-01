@@ -47,6 +47,11 @@ pub enum Kind {
 
 impl Kind {
 
+    /// Coming up: a start or a restart is under way.
+    pub fn booting(self) -> bool {
+        matches!(self, Kind::Starting | Kind::Restarting)
+    }
+
     /// Something is under way.
     pub fn moving(self) -> bool {
         matches!(self, Kind::Starting | Kind::Restarting | Kind::Stopping | Kind::Updating | Kind::NotStopping)
@@ -418,6 +423,13 @@ pub fn follow_store(store: &gpui_kit::Entity<Store>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_start_and_a_restart_are_coming_up() {
+        use super::Kind;
+        assert!(Kind::Starting.booting() && Kind::Restarting.booting());
+        assert!(!Kind::Running.booting() && !Kind::Stopping.booting() && !Kind::Stopped.booting());
+    }
+
     use super::*;
     use hopper::hosting::progress::Progress;
 

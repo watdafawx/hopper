@@ -201,7 +201,7 @@
   <Notice id="mods-twice" tier="info" title={note.title} subject={note.subject} primary={olderNotes.length ? noteBtn : null} />
 {/if}
 {#if clientOn && chip !== 'client'}
-  <Notice id="mods-client-on" tier="choice" title="{clientOn} client-only mod{clientOn === 1 ? '' : 's'} on" subject="Servers usually don't need {clientOn === 1 ? 'it' : 'them'}, and some won't start with them" closeKey="hopper.client-on.{sid}.{clientOn}">
+  <Notice id="mods-client-on" tier="choice" title="{clientOn} client-only mod{clientOn === 1 ? '' : 's'} on" subject="Servers usually don't need {clientOn === 1 ? 'it' : 'them'}, and some won't start with them" closeKey="hopper.client-on.{sid}.{clientOn}" away={tabOpen ? null : () => openMods()}>
     {#snippet primary(fit)}<button class={mainClass(fit)} title="Shows only the client-only mods" onclick={showClient}>Show</button>{/snippet}
   </Notice>
 {/if}

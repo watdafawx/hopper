@@ -675,8 +675,8 @@ pub fn server_look(state: &ServerState, other: &str) -> Look {
     let other = other.trim();
     match state {
         ServerState::InSync => {
-            let label = if other.is_empty() { "In sync".to_string() } else { format!("In sync with {other}") };
-            s(Tone::Good, Check, label, "In sync")
+            let label = if other.is_empty() { "Mods in sync".to_string() } else { format!("Mods in sync with {other}") };
+            s(Tone::Good, Check, label, "Mods in sync")
         }
         ServerState::Differ { mods: n } => {
             let label = if *n == 1 { "1 mod differs".to_string() } else { format!("{n} mods differ") };
@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn server_words() {
         let ok = server_look(&ServerState::InSync, "ATM10 Server");
-        assert_eq!((ok.label.as_str(), ok.short.as_str(), ok.source), ("In sync with ATM10 Server", "In sync", Source::Server));
+        assert_eq!((ok.label.as_str(), ok.short.as_str(), ok.source), ("Mods in sync with ATM10 Server", "Mods in sync", Source::Server));
         let d = server_look(&ServerState::Differ { mods: 3 }, "x");
         assert_eq!((d.label.as_str(), d.short.as_str(), d.tone), ("3 mods differ", "3 differ", Tone::Warn));
         assert_eq!(server_look(&ServerState::Differ { mods: 1 }, "x").label, "1 mod differs");
@@ -1129,7 +1129,7 @@ mod tests {
         assert_eq!((fixed.tone, fixed.label.as_str()), (Tone::Warn, "2 mods differ"));
         // While pre-join itself is stale / re-checking, don't override a fresh "In sync".
         let held = reconcile_server_look(&ok, 2, false, true, "DrunkGamblers");
-        assert_eq!((held.tone, held.label.as_str()), (Tone::Good, "In sync with DrunkGamblers"));
+        assert_eq!((held.tone, held.label.as_str()), (Tone::Good, "Mods in sync with DrunkGamblers"));
         // A busy chip (pushing / comparing) stays busy.
         let busy = server_look(&ServerState::Working(Work::Pushing), "DrunkGamblers");
         assert_eq!(reconcile_server_look(&busy, 2, true, false, "DrunkGamblers").label, busy.label);

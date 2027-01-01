@@ -77,13 +77,14 @@ pub fn open_for_mod(store: Entity<Store>, root: PathBuf, project_id: u64, file_n
 fn open_for_mod_on_panel(store: Entity<Store>, root: PathBuf, r: hopper::hopperd::Remote, project_id: u64, file_name: String, window: &mut Window, cx: &mut App) {
     let t = match crate::panel_tabs::Target::new(r) {
         Ok(t) => t,
-        Err(e) => return window.push_notification(Notification::error(format!("Can't reach the panel: {e}")), cx),
+        Err(e) => return window.push_notification(Notification::error(format!("Can't reach Hopper Server: {e}")), cx),
     };
     let s = store.read(cx);
     let addon = s.instance(&root).and_then(|i| i.addons.iter().find(|a| (project_id != 0 && a.project_id == project_id) || a.file_name == file_name).cloned());
     let (name, icon_url) = addon.map(|a| (a.name, a.icon)).unwrap_or_else(|| (file_name.clone(), String::new()));
     let icon = s.image(&icon_url).map(Path::to_path_buf);
     let running = s.status(&root).is_some_and(|st| st.ms().is_some());
+    let starting = crate::server_state::look(s, &root, cx).kind.booting();
     let (r2, f2, t2) = (root.clone(), file_name.clone(), t.clone());
     let task = cx.background_spawn(async move {
         let files: Vec<String> = crate::store::remote_config_files(&r2, &f2)?
@@ -101,13 +102,13 @@ fn open_for_mod_on_panel(store: Entity<Store>, root: PathBuf, r: hopper::hopperd
         .spawn(cx, async move |cx| {
             let r = task.await;
             cx.update(|window, cx| match r {
-                Err(e) => window.push_notification(Notification::error(format!("Couldn't read {name}'s config from the panel: {}", hopper::plain_error::plain(format!("{e:#}")))), cx),
+                Err(e) => window.push_notification(Notification::error(format!("Couldn't read {name}'s config from Hopper Server: {}", hopper::plain_error::plain(format!("{e:#}")))), cx),
                 Ok((files, _)) if files.is_empty() => {
                     window.push_notification(Notification::info(format!("{name} has no config files yet. Most mods write them on the first launch.")), cx)
                 }
                 Ok((files, texts)) => {
                     let room = widgets::dialog_room(window) - window.rem_size() * 4.;
-                    let side = crate::config_view::ServerSide { source: crate::config_view::Source::Panel(t), running };
+                    let side = crate::config_view::ServerSide { source: crate::config_view::Source::Panel(t), running, starting };
                     let title = name.clone();
                     let view = cx.new(|cx| ConfigView::for_server(store, root, side, texts, title, icon, files, None, window, cx));
                     window.open_dialog(cx, move |dialog, window, _| {

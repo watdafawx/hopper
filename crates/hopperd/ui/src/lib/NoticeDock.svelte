@@ -17,7 +17,7 @@
   let width = $state(0);
   const narrow = $derived(width > 0 && width < 640);
   let box = $state(null);
-  const list = $derived(docked(notices));
+  const list = $derived(docked(notices).filter((n) => !n.away));
   // Two strips show; the rest wait behind one "N more" line, so a page with several notices keeps its list.
   const SHOWN = 2;
   let all = $state(false);
