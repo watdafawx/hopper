@@ -3296,7 +3296,8 @@ impl LibraryView {
             .items_center()
             .px_6()
             .border_b_1()
-            .border_color(theme.border)
+            // The Server tab's page starts with its own line (`server_divider`).
+            .border_color(if self.tab == InstTab::Server && self.server_paired(inst, cx) { gpui_kit::transparent_black() } else { theme.border })
             .children(lead)
             .child(
                 div()
@@ -3494,6 +3495,37 @@ impl LibraryView {
         })
     }
 
+    fn server_paired(&self, inst: &Instance, cx: &App) -> bool {
+        !self.store.read(cx).servers_of(&inst.root).is_empty()
+    }
+
+    /// Where the pack's tabs end and the server begins: a line with "SERVER"
+    /// on it.
+    fn server_divider(cx: &App) -> Div {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .w_full()
+            .h(rems(1.25))
+            // Clear of the selected tab's underline, which the pill sits
+            // right under in a narrow window.
+            .mt(rems(0.25))
+            .items_center()
+            .child(div().flex_1().h(px(2.)).bg(theme.primary))
+            .child(
+                div().flex_none().rounded_full().border_1().border_color(theme.primary).bg(theme.primary.opacity(widgets::alpha::TINT)).child(
+                    widgets::chip_lift(h_flex())
+                        .px_3()
+                        .items_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(crate::theme::chip_ink(theme.primary))
+                        .child("SERVER"),
+                ),
+            )
+            .child(div().flex_1().h(px(2.)).bg(theme.primary))
+    }
+
     /// The paired server's page, or a picker to pair one.
     fn server_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(root) = self.selected.clone() else {
@@ -3502,10 +3534,18 @@ impl LibraryView {
         let store = self.store.read(cx);
         match store.servers_of(&root).len() {
             0 => {}
-            1 => return cached(self.page.clone()),
+            1 => {
+                return v_flex()
+                    .size_full()
+                    // The header's own top padding is the gap under the line.
+                    .child(Self::server_divider(cx).mb(rems(-0.5)))
+                    .child(div().flex_1().min_h_0().child(cached(self.page.clone())))
+                    .into_any_element();
+            }
             _ => {
                 return v_flex()
                     .size_full()
+                    .child(Self::server_divider(cx))
                     .child(self.server_strip(&root, cx))
                     .child(div().flex_1().min_h_0().child(cached(self.page.clone())))
                     .into_any_element();
