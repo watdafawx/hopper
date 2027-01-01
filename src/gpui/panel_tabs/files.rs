@@ -149,6 +149,10 @@ pub struct FilesTab {
     /// The list's keys (Ctrl+A, Delete, arrows) work while it has focus.
     focus: FocusHandle,
     filter: Entity<InputState>,
+    /// The toolbar fitted to its room: level 1 Upload as its icon, 2 the
+    /// top folder as its icon too, 3 the folders between fold into "…", 4 a
+    /// narrower search box.
+    bar_fit: widgets::Fit,
     query: String,
     view: View,
     trash: Load<Vec<TrashItem>>,
@@ -302,6 +306,7 @@ impl FilesTab {
             trash_sel: Selection::new(),
             focus: cx.focus_handle(),
             filter,
+            bar_fit: Default::default(),
             query: String::new(),
             view: View::List,
             trash: Load::Waiting,
@@ -1147,16 +1152,18 @@ impl FilesTab {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let lv = self.bar_fit.level();
         let crumb = |id: ElementId, label: SharedString, to: String, current: bool, cx: &mut Context<Self>| {
             let theme = cx.theme();
             div()
                 .id(id)
                 .clickable(cx)
-                .flex_none()
+                // The folder shown ends in "…" when even the fit can't
+                // give its name room; the ones before it keep theirs.
+                .map(|d| if current { d.min_w_0().truncate() } else { d.flex_none().whitespace_nowrap() })
                 .px_1p5()
                 .py_0p5()
                 .rounded(theme.radius)
-                .whitespace_nowrap()
                 .text_color(if current { theme.foreground } else { theme.muted_foreground })
                 .when(current, |d| d.font_semibold())
                 .hover(|s| widgets::row_hover(s, cx))
@@ -1165,8 +1172,11 @@ impl FilesTab {
         };
         let segs: Vec<String> = if self.path.is_empty() { Vec::new() } else { self.path.split('/').map(String::from).collect() };
         let n = segs.len();
+        // The top folder's name; squeezed, the drive icon alone says it.
+        let named = lv < 2;
         let mut crumbs = h_flex()
-            .flex_1()
+            // Sized by what it shows, so the fit below sees its real width.
+            .flex_auto()
             .min_w_0()
             .overflow_x_hidden()
             .gap_0p5()
@@ -1176,16 +1186,25 @@ impl FilesTab {
             .border_1()
             .border_color(theme.border)
             .text_sm()
-            .child(Icon::new(IconName::HardDrive).small().flex_none().text_color(theme.muted_foreground).ml_1())
-            .child(crumb("crumb-root".into(), "Server folder".into(), String::new(), n == 0, cx));
-        for (i, s) in segs.iter().enumerate() {
-            let to = segs[..=i].join("/");
-            crumbs = crumbs
-                .child(Icon::new(IconName::ChevronRight).xsmall().flex_none().text_color(cx.theme().muted_foreground))
-                .child(crumb(("crumb", i).into(), s.clone().into(), to, i + 1 == n, cx));
+            .child(Icon::new(IconName::HardDrive).small().flex_none().text_color(theme.muted_foreground).ml_1());
+        if named {
+            crumbs = crumbs.child(crumb("crumb-root".into(), "Server folder".into(), String::new(), n == 0, cx));
+        }
+        // Squeezed, only the folder shown is named: "…" goes to the top one
+        // (Up already goes to the parent).
+        let from = if lv >= 3 && n > 1 { n - 2 } else { 0 };
+        for (i, s) in segs.iter().enumerate().skip(from) {
+            let folded = lv >= 3 && i + 1 < n;
+            let to = if folded { String::new() } else { segs[..=i].join("/") };
+            let name = if folded { "…".into() } else { s.clone().into() };
+            if named || i > from {
+                crumbs = crumbs.child(Icon::new(IconName::ChevronRight).xsmall().flex_none().text_color(cx.theme().muted_foreground));
+            }
+            crumbs = crumbs.child(crumb(("crumb", i).into(), name, to, i + 1 == n, cx));
         }
         let trash = self.view == View::Trash;
-        h_flex()
+        let row = h_flex()
+            .w_full()
             .gap_1()
             .child(
                 Button::new("files-up")
@@ -1205,7 +1224,7 @@ impl FilesTab {
                     })),
             )
             .child(crumbs)
-            .child(div().w_56().flex_none().child(widgets::search_input(&self.filter).small().cleanable(true)))
+            .child(div().map(|d| if lv >= 4 { d.w(rems(13.)) } else { d.w_56() }).flex_none().child(widgets::search_input(&self.filter).small().cleanable(true)))
             .child(
                 Button::new("files-search")
                     .ghost()
@@ -1247,11 +1266,7 @@ impl FilesTab {
                     .on_click(cx.listener(|this, _, window, cx| this.pick_upload(true, window, cx))),
             )
             .child(
-                Button::new("files-upload")
-                    .primary()
-                    .small()
-                    .icon(IconName::Upload)
-                    .label("Upload")
+                widgets::fit_label(Button::new("files-upload").primary().small().icon(IconName::Upload), "Upload", lv >= 1)
                     .on_click(cx.listener(|this, _, window, cx| this.pick_upload(false, window, cx))),
             )
             .child(
@@ -1269,7 +1284,9 @@ impl FilesTab {
                             this.open_trash(cx);
                         }
                     })),
-            )
+            );
+        let key = widgets::fit_key([self.path.as_str()]);
+        self.bar_fit.wrap("files-bar-fit", row, 4, key, cx.entity_id())
     }
 
     fn name_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {

@@ -745,10 +745,12 @@
       <form class="input addr" onsubmit={submitPath}><HardDrive size={13} /><input bind:value={pathText} placeholder="config/ae2" onblur={() => (editingPath = false)} onkeydown={(e) => e.key === 'Escape' && (editingPath = false)} use:focus /></form>
     {:else}
       <div class="addr crumbs" role="button" tabindex="0" title="Click to type a path" onclick={(e) => e.target === e.currentTarget && startEditPath()} onkeydown={(e) => e.key === 'Enter' && startEditPath()}>
-        <button class="crumb" onclick={() => navTo('')} ondragover={(e) => { e.preventDefault(); }} ondrop={(e) => dropOn(e, '')}><HardDrive size={13} />{server.name}</button>
+        <button class="crumb" onclick={() => navTo('')} ondragover={(e) => { e.preventDefault(); }} ondrop={(e) => dropOn(e, '')}><HardDrive size={13} /><span class="rn" class:deep={crumbs.length > 0}>{server.name}</span></button>
+        <!-- Narrow, this stands for the folders in between (Up goes to the parent). -->
+        {#if crumbs.length > 1}<button class="crumb fold" title={crumbs.slice(0, -1).join('/')} onclick={() => navTo('')}>…</button>{/if}
         {#each crumbs as c, i (i)}
-          <span class="sep">›</span>
-          <button class="crumb" class:cur={i === crumbs.length - 1} onclick={() => navTo(crumbs.slice(0, i + 1).join('/'))} ondragover={(e) => { e.preventDefault(); }} ondrop={(e) => dropOn(e, crumbs.slice(0, i + 1).join('/'))}>{c}</button>
+          <span class="sep" class:mid={i < crumbs.length - 1}>›</span>
+          <button class="crumb" class:mid={i < crumbs.length - 1} class:cur={i === crumbs.length - 1} onclick={() => navTo(crumbs.slice(0, i + 1).join('/'))} ondragover={(e) => { e.preventDefault(); }} ondrop={(e) => dropOn(e, crumbs.slice(0, i + 1).join('/'))}>{c}</button>
         {/each}
         <span class="sp" role="presentation" onclick={startEditPath}></span>
       </div>
@@ -757,7 +759,7 @@
       <Search size={13} /><input use:rightClear placeholder="Filter · Enter searches inside" bind:value={filter} />
       <button type="button" class="rx" class:on={regex} title="Regular expression" onclick={() => (regex = !regex)}>.*</button>
     </form>
-    <button class="btn sm icon nb" title="Search inside files here and below" disabled={filter.trim().length < 2 || finding} onclick={searchIn}><TextSearch size={14} /></button>
+    <button class="btn sm icon nb si" title="Search inside files here and below" disabled={filter.trim().length < 2 || finding} onclick={searchIn}><TextSearch size={14} /></button>
     <div class="seg">
       <button class:on={prefs.view === 'list'} title="List" onclick={() => setView('list')}><List size={14} /></button>
       <button class:on={prefs.view === 'tiles'} title="Tiles" onclick={() => setView('tiles')}><LayoutGrid size={14} /></button>
@@ -1039,8 +1041,16 @@
     .btn.icon:has(.xl) { width: auto; padding-inline: 8px; }
     .btn.icon .xl { display: inline; }
   }
+  /* A narrow window: Upload is its icon and search-inside goes (Enter in the
+     filter does it), so the folder's name and the filter's hint stay whole.
+     Below the top folder, its name goes too: the drive icon says it. */
+  @container ftool (max-width: 760px) {
+    .ftool .lb, .ftool .si, .rn.deep { display: none; }
+    .ftool > .find { flex-basis: 230px; }
+    .ftool .crumbs > .crumb.mid, .ftool .crumbs > .sep.mid { display: none; }
+    .ftool .crumbs > .crumb.fold { display: block; flex: none; }
+  }
   @container ftool (max-width: 560px) {
-    .ftool .lb { display: none; }
     .ftool > .addr { min-width: 70px; }
     .ftool > .find { min-width: 90px; }
   }
@@ -1056,6 +1066,12 @@
   .crumb { display: inline-flex; align-items: center; gap: 5px; padding: 2px 5px; border-radius: var(--radius-sm); white-space: nowrap; cursor: pointer; }
   .crumb:hover { background: var(--raise); color: var(--text); }
   .crumb.cur { color: var(--text); font-weight: 600; }
+  /* A path too long for the bar: the folders between end in "…" first, then
+     the one shown. */
+  .crumbs > .crumb:not(:first-child) { display: block; min-width: 2.2em; overflow: hidden; text-overflow: ellipsis; }
+  .crumbs > .crumb:not(.cur):not(:first-child) { flex-shrink: 100; }
+  .crumbs > .crumb.fold { display: none; }
+  .rn { overflow: hidden; text-overflow: ellipsis; }
   .sep { color: var(--muted); }
   .find { padding: 3px 8px; width: 210px; }
   .find .rx { font: 600 11px var(--mono); color: var(--muted); padding: 0 3px; border-radius: var(--radius-sm); }

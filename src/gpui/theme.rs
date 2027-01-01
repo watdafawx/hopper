@@ -606,6 +606,17 @@ fn ratio(a: Rgba, b: Rgba) -> f32 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
+/// The dark ground Minecraft text is drawn on, whatever the app's theme.
+pub const MC_DARK: u32 = 0x1d150e;
+
+/// A Minecraft colour lifted toward white just far enough to read (4.5:1)
+/// on [`MC_DARK`]. The bright ones stay as they are; black and the dark
+/// blues and reds would not show.
+pub fn on_mc_dark(c: u32) -> Hsla {
+    let Rgba(r, g, b, a) = parse(&reach(&format!("#{c:06x}"), "#ffffff", &format!("#{MC_DARK:06x}"), 4.5));
+    Hsla::from(gpui_kit::Rgba { r, g, b, a })
+}
+
 /// `c` moved toward `to` just far enough to reach `ratio` against `bg`.
 fn reach(c: &str, to: &str, bg: &str, ratio: f32) -> String {
     let mut out = c.to_string();
@@ -801,6 +812,16 @@ fn config(p: &Palette) -> Option<ThemeConfig> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn every_minecraft_colour_reads_on_the_dark_ground() {
+        for (_, _, c) in hopper::hosting::motd::COLORS {
+            let o = gpui_kit::Rgba::from(on_mc_dark(c));
+            assert!(ratio(Rgba(o.r, o.g, o.b, 1.0), parse(&format!("#{MC_DARK:06x}"))) >= 4.48, "{c:06x}");
+        }
+        let o = gpui_kit::Rgba::from(on_mc_dark(0xffaa00));
+        assert_eq!(hex(Rgba(o.r, o.g, o.b, 1.0)), "#ffaa00ff", "a bright colour is left alone");
+    }
 
     /// Chip text on light themes: half way to black, like the web UI's
     /// `color-mix(in srgb, c 50%, #000)`, and readable on the chip's 10% tint

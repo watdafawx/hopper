@@ -483,7 +483,7 @@ impl Render for MotdEditor {
         // The list is as wide as the game draws it; on a narrow page it
         // scrolls sideways instead of making the whole form wider than the
         // page (which cut off the lines and their hints).
-        let preview = div().id("motd-preview").w_full().min_w_0().p_2p5().overflow_x_scroll().rounded(theme.radius).bg(rgb(0x1d150e)).child(
+        let preview = div().id("motd-preview").w_full().min_w_0().p_2p5().overflow_x_scroll().rounded(theme.radius).bg(rgb(crate::theme::MC_DARK)).child(
             h_flex()
                 .items_start()
                 .gap_1p5()
