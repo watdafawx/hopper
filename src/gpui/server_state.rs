@@ -193,6 +193,65 @@ pub fn look_of(stats: Option<&PanelStats>, pinged: Option<bool>, crashed: bool, 
     Look { kind, tone, label, detail }
 }
 
+/// The header's three power controls. None: it works now; else why not (its
+/// tooltip). They always show. Hopper Server's web panel decides the same way
+/// (`ui/src/lib/powerButtons.js`).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Power {
+    /// The first slot says Stop (it is up), not Start.
+    pub stops: bool,
+    pub main: Option<String>,
+    pub restart: Option<String>,
+    pub kill: Option<String>,
+}
+
+impl Power {
+    /// `cant`: why the panel can't be asked at all.
+    pub fn of(stats: Option<&PanelStats>, pending: Option<PanelAction>, cant: Option<String>) -> Power {
+        let s = match (cant, stats) {
+            (None, Some(s)) => s,
+            (cant, _) => {
+                let why = Some(cant.unwrap_or_else(|| "Checking the server\u{2026}".into()));
+                return Power { stops: false, main: why.clone(), restart: why.clone(), kill: why };
+            }
+        };
+        let progress = s.progress.as_ref();
+        let up = s.running || s.starting;
+        let asked_stop = matches!(pending, Some(PanelAction::Stop | PanelAction::Kill));
+        let stopping = s.stopping || asked_stop || progress.is_some_and(|p| p.kind == ProgressKind::Stop);
+        let restarting = pending == Some(PanelAction::Restart);
+        let main = if up && stopping {
+            Some("Already stopping")
+        } else if up {
+            restarting.then_some("Restarting")
+        } else if restarting || pending == Some(PanelAction::Start) {
+            Some("Already starting")
+        } else if asked_stop {
+            Some("Stopping")
+        } else {
+            s.start_blocked.as_deref()
+        };
+        let restart = if !up {
+            Some("The server isn't running")
+        } else if stopping {
+            Some("It's stopping")
+        } else if restarting {
+            Some("Already restarting")
+        } else if s.starting || progress.is_some() || pending == Some(PanelAction::Start) {
+            Some("Wait until it has started")
+        } else {
+            None
+        };
+        let kill = if pending == Some(PanelAction::Kill) {
+            Some("Already killing it")
+        } else {
+            (!up).then_some("The server isn't running")
+        };
+        let own = |w: Option<&str>| w.map(str::to_string);
+        Power { stops: up, main: own(main), restart: own(restart), kill: own(kill) }
+    }
+}
+
 /// An action sent to a server and not over yet.
 #[derive(Clone, Copy, Debug)]
 struct Pending {
@@ -301,6 +360,11 @@ pub fn pending(root: &Path, cx: &App) -> Option<PanelAction> {
     live(root, cx)?.pending.map(|p| p.action)
 }
 
+
+/// Whether it was up at the last sample, for when it can't be asked now.
+pub fn was_up(root: &Path, cx: &App) -> bool {
+    live(root, cx).is_some_and(|l| l.alive == Some(true))
+}
 
 /// A control's fresh sample.
 pub fn note_sample(root: &Path, stats: &PanelStats, cx: &mut App) {
@@ -416,6 +480,31 @@ mod tests {
         let stuck = st(|s| (s.running, s.stopping, s.progress) = (true, true, Some(Progress { stuck: true, ..p })));
         assert_eq!(kind(&stuck, false, Some(PanelAction::Stop)), Kind::NotStopping);
         assert_eq!(look_of(Some(&quiet), None, false, Some(PanelAction::Kill), false).label, "Killing");
+    }
+
+    #[test]
+    fn the_three_controls_say_why_they_are_off() {
+        let on = |p: &Power| (p.stops, p.main.is_none(), p.restart.is_none(), p.kill.is_none());
+        let of = |s: &PanelStats, pending| Power::of(Some(s), pending, None);
+        let down = st(|_| {});
+        let up = st(|s| s.running = true);
+        assert_eq!(on(&of(&down, None)), (false, true, false, false));
+        assert_eq!(on(&of(&up, None)), (true, true, true, true));
+        // Starting: Stop and Kill work, Restart waits.
+        let starting = st(|s| (s.running, s.starting) = (true, true));
+        assert_eq!(on(&of(&starting, Some(PanelAction::Start))), (true, true, false, true));
+        // Start sent, not up yet.
+        assert_eq!(on(&of(&down, Some(PanelAction::Start))), (false, false, false, false));
+        // Stopping or stuck: only Kill.
+        let stopping = st(|s| (s.running, s.stopping) = (true, true));
+        assert_eq!(on(&of(&stopping, Some(PanelAction::Stop))), (true, false, false, true));
+        assert_eq!(on(&of(&up, Some(PanelAction::Kill))), (true, false, false, false));
+        let blocked = st(|s| s.start_blocked = Some("Moved away".into()));
+        assert_eq!(of(&blocked, None).main.as_deref(), Some("Moved away"));
+        let cant = Power::of(Some(&up), None, Some("Can't reach Rig".into()));
+        assert_eq!(on(&cant), (false, false, false, false));
+        assert_eq!(cant.kill.as_deref(), Some("Can't reach Rig"));
+        assert!(Power::of(None, None, None).main.is_some());
     }
 
     #[test]

@@ -977,7 +977,7 @@ The web UI uses B1. Mock: Option A (groups in the one server list).
 - **Server pages** on another panel: `/p/<panel>/server/<id>/…`,
   `ServerPage` gets the panel, so every call, the ticket WebSocket and the
   one-use file links go to it. Buttons follow that panel's role
-  (`session.role`); a viewer sees "View only".
+  (`session.role`); a viewer's power buttons are off.
 - **Not yet**: inline previews and backup downloads from another panel
   (B4), live `changed` events from other panels, servers of a down panel
   across a reload, "add it as a node instead" (needs phase A), server

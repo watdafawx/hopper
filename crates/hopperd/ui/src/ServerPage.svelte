@@ -59,6 +59,7 @@
   import ModsNotices from './ModsNotices.svelte';
   import { openMove } from './lib/moveDialog.svelte.js';
   import { startBlocked } from './lib/moves.js';
+  import { powerButtons } from './lib/powerButtons.js';
   import PackVersions from './PackVersions.svelte';
   import LoaderVersions from './LoaderVersions.svelte';
   import { notePackCheck, packOffer, shortVersions, packJobs } from './lib/packs.svelte.js';
@@ -87,7 +88,13 @@
   // The header backdrop's icon, read with the panel's token on another panel.
   const hero = panelSrc(() => (s?.icon ? `/api/v1/servers/${encodeURIComponent(s.id)}/icon?v=${s.icon}` : ''), () => panel);
   const alive = $derived(s && ['running', 'starting', 'stopping'].includes(s.state));
-  const startWhy = $derived(startBlocked(s));
+  const pw = $derived(
+    s &&
+      powerButtons(s, {
+        cant: session.role === 'viewer' ? 'Your account can only look.' : feed.connected ? '' : `Can't reach ${panel?.name || 'Hopper Server'}.`,
+        blocked: startBlocked(s),
+      }),
+  );
   const cap = $derived(xmx(s?.max_memory));
   const online = $derived(s?.state === 'running' ? s.players.length : null);
 
@@ -261,11 +268,6 @@
     }
   }
 
-  function kill() {
-    more = false;
-    askPower(s, 'kill');
-  }
-
   function openPlayer(e, p) {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
@@ -373,7 +375,7 @@
       </div>
       {#if s.progress}
         <!-- How far a start or stop has got; the server list shows players the same. -->
-        <Progress server={s} />
+        <Progress server={s} kill={false} />
       {:else if s.state === 'starting' && s.boot}
         <div class="boot" title={s.boot.steps.map((x) => `${x.state === 'done' ? '✔' : x.state === 'now' ? '▶' : '·'} ${x.label}`).join('\n')}>
           <div class="bar" class:b={!s.boot.slow} class:slow={s.boot.slow}><i style="width: {s.boot.percent}%"></i></div>
@@ -392,23 +394,21 @@
             <button class="menu-item" role="menuitem" title={s.path} onclick={() => copyOf(s.path, 'the folder path')}><Folder size={13} />Copy folder path</button>
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), openMove(s))}><ArrowRightLeft size={13} />Move or copy to…</button>{/if}
             {#if !panel && session.owner}<button class="menu-item" role="menuitem" onclick={() => ((more = false), (relaySetup = true))}><Globe size={13} />Relay through a VPS…</button>{/if}
-            <div class="menu-sep"></div>
-            <button class="menu-item bad" role="menuitem" disabled={!alive || lookOnly()} onclick={kill}><Skull size={13} />Kill (no save)</button>
             {#if session.owner}
+              <div class="menu-sep"></div>
               <button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Keeps its folder; add it again any time with New server › Folder.'} onclick={() => ((more = false), removal?.takeOff())}><EyeOff size={13} />Remove from panel…</button>
               {#if deletable}<button class="menu-item bad" role="menuitem" disabled={alive} title={alive ? 'Stop the server first.' : 'Moves its folder to Recently deleted for 30 days, or deletes it for good.'} onclick={() => ((more = false), removal?.openDelete())}><Trash2 size={13} />Delete server…</button>{/if}
             {/if}
           </div>
         {/if}
       </div>
-      <!-- A viewer can't start or stop servers: no buttons (each panel's own role). -->
-      {#if session.role === 'viewer'}<span class="chip">View only</span>
-      {:else if !alive}
-        <!-- A moved copy (or one being sent) can't start: off, saying why. -->
-        <button class="btn go" disabled={!!startWhy} title={startWhy || 'Start'} aria-label="Start" onclick={() => power('start')}><Play size={14} /><span class="lb">Start</span></button>
+      <!-- Always all three, Start and Stop in one slot: one that can't act now is off and says why. -->
+      <button class="btn kill" disabled={!!pw.kill} title={pw.kill ? `Kill: ${pw.kill}` : 'End Java now. Changes since the last save are lost.'} aria-label="Kill" onclick={() => power('kill')}><Skull size={14} /><span class="lb">Kill</span></button>
+      <button class="btn" disabled={!!pw.restart} title={pw.restart ? `Restart: ${pw.restart}` : 'Restart'} aria-label="Restart" onclick={() => power('restart')}><RotateCw size={14} /><span class="lb">Restart</span></button>
+      {#if pw.stops}
+        <button class="btn pwr" disabled={!!pw.main} title={pw.main ? `Stop: ${pw.main}` : 'Stop'} aria-label="Stop" onclick={() => power('stop')}><Square size={14} /><span class="lb">Stop</span></button>
       {:else}
-        <button class="btn" disabled={s.state === 'stopping'} title="Restart" aria-label="Restart" onclick={() => power('restart')}><RotateCw size={14} /><span class="lb">Restart</span></button>
-        <button class="btn" disabled={s.state === 'stopping'} title="Stop" aria-label="Stop" onclick={() => power('stop')}><Square size={14} /><span class="lb">Stop</span></button>
+        <button class="btn go pwr" disabled={!!pw.main} title={pw.main ? `Start: ${pw.main}` : 'Start'} aria-label="Start" onclick={() => power('start')}><Play size={14} /><span class="lb">Start</span></button>
       {/if}
     </div>
   </div>
@@ -556,7 +556,11 @@
   .change-icon > :global(*) { grid-area: 1 / 1; }
   .pencil { display: grid; place-items: center; border-radius: var(--radius); background: #0009; color: #fff; opacity: 0; }
   .change-icon:hover .pencil, .change-icon:focus-visible .pencil { opacity: 1; }
-  .acts { flex: none; }
+  /* By the title, so a progress bar growing the header doesn't move them. */
+  .acts { flex: none; align-self: flex-start; margin-top: 7px; }
+  /* Start and Stop are one slot of a set width, so nothing moves as the server goes up and down. */
+  .acts .pwr { min-width: 84px; justify-content: center; }
+  .acts .kill:not(:disabled) { color: var(--red-text); }
   /* No clip here: a chip's popover hangs below the row. The title and the plain chips cut themselves. */
   .chips { flex-wrap: nowrap; min-width: 0; }
   .chips h2 { flex: 0 1 auto; min-width: 3.5em; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -570,6 +574,7 @@
   }
   @container shead (max-width: 620px) {
     .acts .lb { display: none; }
+    .acts .pwr { min-width: 0; }
     /* Narrow: what the server is doing is never cut. The name keeps the first
        line (ellipsized when it alone is too long) and the state drops under it
        whole, wrapping its own words if they are still too long. */

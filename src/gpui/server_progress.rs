@@ -1,9 +1,9 @@
-//! A server's start or stop under way, drawn where its buttons were: what
+//! A server's start or stop under way, drawn beside its buttons: what
 //! it is doing, a bar, and the time. The one-row header in an instance and the
 //! Servers page header use it; Hopper Server's web panel shows the same
 //! (`ui/src/Progress.svelte`).
 
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hopper::hosting::progress::{Progress, ProgressKind};
@@ -49,9 +49,4 @@ pub fn block(id: impl Into<ElementId>, p: &Progress, compact: bool, cx: &App) ->
         .when(!steps.is_empty(), |c| {
             c.tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(steps.clone()).build(w, cx))
         })
-}
-
-/// A row: the block and, beside it, whatever button belongs (Stop, Kill…).
-pub fn row(id: impl Into<ElementId>, p: &Progress, compact: bool, button: Option<AnyElement>, cx: &App) -> Div {
-    h_flex().w_full().min_w_0().gap_2().items_center().child(block(id, p, compact, cx)).children(button)
 }
