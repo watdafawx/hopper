@@ -109,11 +109,11 @@ fn parse(v: &Value) -> Data {
 }
 
 /// A player's head, as the panel's web UI builds it.
-fn head_url(name: &str) -> String {
+pub(crate) fn head_url(name: &str) -> String {
     hopper::imgcache::player_head(&q(name), 44)
 }
 
-fn head_before(name: &str) -> String {
+pub(crate) fn head_before(name: &str) -> String {
     hopper::imgcache::player_head_before(&q(name), 44)
 }
 
@@ -252,36 +252,46 @@ impl PlayersTab {
 
     /// Asks before a kick or a ban, with an optional reason for the player.
     fn confirm(&mut self, action: &'static str, who: String, window: &mut Window, cx: &mut Context<Self>) {
-        let reason = cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)"));
         let view = cx.entity();
-        let (verb, tail) = if action == "kick" { ("Kick", "to leave now") } else { ("Ban", "from joining again") };
-        window.open_dialog(cx, move |dialog, window, _| {
-            let (view, reason2, who2) = (view.clone(), reason.clone(), who.clone());
-            let mut ok = Button::new("pl-ok").label(verb);
-            ok = if action == "ban" { ok.danger() } else { ok.primary() };
-            dialog
-                .title(format!("{verb} {who}"))
-                .w(rems(26.).to_pixels(window.rem_size()))
-                .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(div().text_sm().child(format!("This asks {who} {tail}. The reason is shown to them.")))
-                        .child(Input::new(&reason)),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(DialogClose::new().child(Button::new("pl-cancel").outline().label("Cancel")))
-                        .child(DialogAction::new().child(ok)),
-                )
-                .on_ok(move |_, _, cx| {
-                    let r = reason2.read(cx).value().trim().to_string();
-                    let who = who2.clone();
-                    view.update(cx, |t, cx| t.act(action, &who, &r, cx));
-                    true
-                })
-        });
+        let name = who.clone();
+        ask_removal(action, who, std::rc::Rc::new(move |reason, _, cx| view.update(cx, |t, cx| t.act(action, &name, &reason, cx))), window, cx);
     }
+}
+
+/// The dialog behind "Kick" and "Ban" (`action` "kick" or "ban"): `go` gets
+/// the reason typed, if any.
+pub(crate) fn ask_removal(action: &'static str, who: String, go: std::rc::Rc<dyn Fn(String, &mut Window, &mut App)>, window: &mut Window, cx: &mut App) {
+    let reason = cx.new(|cx| InputState::new(window, cx).placeholder("Reason (optional)"));
+    let verb = if action == "kick" { "Kick" } else { "Ban" };
+    window.open_dialog(cx, move |dialog, window, _| {
+        let (go, reason2) = (go.clone(), reason.clone());
+        let mut ok = Button::new("pl-ok").label(verb);
+        ok = if action == "ban" { ok.danger() } else { ok.primary() };
+        dialog
+            .title(format!("{verb} {who}"))
+            .w(rems(26.).to_pixels(window.rem_size()))
+            .margin_top(rems(widgets::DIALOG_TOP).to_pixels(window.rem_size()))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().child(if action == "kick" {
+                        format!("This removes {who} from the server. The reason is shown to them.")
+                    } else {
+                        format!("This removes {who} and stops them joining again. The reason is shown to them.")
+                    }))
+                    .child(Input::new(&reason)),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("pl-cancel").outline().label("Cancel")))
+                    .child(DialogAction::new().child(ok)),
+            )
+            .on_ok(move |_, window, cx| {
+                let r = reason2.read(cx).value().trim().to_string();
+                go(r, window, cx);
+                true
+            })
+    });
 }
 
 impl Render for PlayersTab {

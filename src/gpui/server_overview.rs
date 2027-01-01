@@ -1,6 +1,7 @@
 //! The cards on a server's Overview: recent crashes, backups and how to join,
 //! each with its next step. Everything in them is what the other pages of the
-//! server already ask for (its crash list, its backups, its schedule).
+//! server already ask for (its crash list, its backups, its schedule), plus
+//! what the disk and player cards show.
 
 use crate::crash_list::{self, Report};
 use crate::panel_tabs::{self, Target};
@@ -33,6 +34,35 @@ struct Newest {
     warning: Option<String>,
 }
 
+/// What the Disk card shows, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Disk {
+    pub free: u64,
+    /// The whole drive; None when the panel doesn't say.
+    pub total: Option<u64>,
+    pub world: Option<u64>,
+    pub backups: u64,
+}
+
+/// Under this much free the card turns amber (or under a tenth of the drive).
+const LOW_DISK: u64 = 10 << 30;
+
+impl Disk {
+    pub fn low(&self) -> bool {
+        self.free < LOW_DISK || self.total.is_some_and(|t| self.free < t / 10)
+    }
+
+    /// "World 4.2 GB · backups 11 GB".
+    pub fn uses(&self) -> String {
+        self.world
+            .map(|w| format!("World {}", panel_tabs::bytes(w)))
+            .into_iter()
+            .chain([format!("backups {}", panel_tabs::bytes(self.backups))])
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 /// What the Overview knows of the server it shows.
 pub struct OverviewData {
     root: Option<PathBuf>,
@@ -45,6 +75,14 @@ pub struct OverviewData {
     backup: Option<Result<Option<Newest>, String>>,
     /// Minutes between scheduled backups; 0: none. None: not known.
     every: Option<u32>,
+    /// Free disk and the backups' share, from the backups answer.
+    space: Option<(u64, u64)>,
+    world: Option<u64>,
+    drive: Option<u64>,
+    /// Lowercase names of the operators; None until the panel says.
+    ops: Option<Vec<String>>,
+    /// Who was online at the last read of `ops`.
+    online: Vec<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -55,14 +93,95 @@ impl OverviewData {
             match e {
                 StoreEvent::CrashesChanged(r) if here(r) => this.read_crashes(cx),
                 StoreEvent::PanelChanged(r, areas) if here(r) => {
-                    if areas.iter().any(|a| matches!(a.as_str(), "*" | "backups" | "schedule")) {
+                    let any = |names: &[&str]| areas.iter().any(|a| a == "*" || names.contains(&a.as_str()));
+                    if any(&["backups", "schedule"]) {
                         this.read_backups(cx)
+                    }
+                    if any(&["worlds"]) {
+                        this.read_disk(cx)
+                    }
+                    if any(&["players"]) {
+                        this.read_players(cx)
                     }
                 }
                 _ => {}
             }
         });
-        OverviewData { root: None, target: None, turn: 0, stamp: 0, crashes: None, backup: None, every: None, _subs: vec![sub] }
+        OverviewData {
+            root: None,
+            target: None,
+            turn: 0,
+            stamp: 0,
+            crashes: None,
+            backup: None,
+            every: None,
+            space: None,
+            world: None,
+            drive: None,
+            ops: None,
+            online: Vec::new(),
+            _subs: vec![sub],
+        }
+    }
+
+    /// None until the panel has said how much is free.
+    pub fn disk(&self) -> Option<Disk> {
+        let (free, backups) = self.space?;
+        Some(Disk { free, backups, total: self.drive.filter(|t| *t >= free && *t > 0), world: self.world })
+    }
+
+    /// Whether `name` is an operator; None when the panel can't say.
+    pub fn is_op(&self, name: &str) -> Option<bool> {
+        self.ops.as_ref().map(|o| o.contains(&name.to_lowercase()))
+    }
+
+    /// Reads the operators again when who's online changed.
+    pub fn watch(&mut self, online: &[String], cx: &mut Context<Self>) {
+        if self.online != online {
+            self.online = online.to_vec();
+            self.read_players(cx);
+        }
+    }
+
+    /// Reads the operators again shortly: the server saves its files itself.
+    pub fn players_changed(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+            this.update(cx, |this, cx| this.read_players(cx)).ok();
+        })
+        .detach();
+    }
+
+    fn read_players(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        let turn = self.turn;
+        panel_tabs::get(cx, &t, t.sp("/players"), move |this, r, cx| {
+            if this.turn == turn {
+                this.ops = r.ok().and_then(|v| Some(v["ops"].as_array()?.iter().filter_map(|p| Some(p["name"].as_str()?.to_lowercase())).collect()));
+                cx.notify();
+            }
+        });
+    }
+
+    fn read_disk(&mut self, cx: &mut Context<Self>) {
+        let Some(t) = self.target.clone() else { return };
+        let turn = self.turn;
+        panel_tabs::get(cx, &t, t.sp("/worlds"), move |this, r, cx| {
+            if this.turn == turn {
+                this.world = r.ok().and_then(|v| v["total_size"].as_u64());
+                cx.notify();
+            }
+        });
+        // The drive's size is the panel's own machine's: not a node's, and a
+        // server on this PC has no such answer.
+        if t.local.is_none() && hopper::hopperd::node_of(&t.remote.id).is_none() {
+            panel_tabs::get(cx, &t, "/host".into(), move |this, r, cx| {
+                if this.turn == turn {
+                    this.drive = r.ok().and_then(|v| v["disk_total"].as_u64());
+                    cx.notify();
+                }
+            });
+        }
     }
 
     /// Shows the server in `root`; `target` answers for its backups, when it
@@ -75,10 +194,13 @@ impl OverviewData {
         if !same {
             self.turn += 1;
             (self.crashes, self.backup, self.every) = (None, None, None);
+            (self.space, self.world, self.drive, self.ops) = (None, None, None, None);
+            self.online.clear();
         }
         (self.root, self.target, self.stamp) = (Some(root.to_path_buf()), target, stamp);
         self.read_crashes(cx);
         self.read_backups(cx);
+        self.read_disk(cx);
     }
 
     fn read_crashes(&mut self, cx: &mut Context<Self>) {
@@ -114,6 +236,7 @@ impl OverviewData {
         let turn = self.turn;
         panel_tabs::get(cx, &t, t.sp("/backups"), move |this, r, cx| {
             if this.turn == turn {
+                this.space = r.as_ref().ok().and_then(|v| Some((v["disk_free"].as_u64()?, v["total_size"].as_u64().unwrap_or(0))));
                 this.backup = Some(r.map(|v| newest(&v)));
                 cx.notify();
             }
@@ -404,6 +527,16 @@ mod tests {
         assert_eq!(schedule_text(60), "Backs up every hour.");
         assert_eq!(schedule_text(360), "Backs up every 6 hours.");
         assert_eq!(schedule_text(45), "Backs up every 45 minutes.");
+    }
+
+    #[test]
+    fn a_filling_drive_is_low() {
+        let gb = 1u64 << 30;
+        let d = super::Disk { free: 312 * gb, total: Some(1000 * gb), world: Some(4 * gb), backups: 11 * gb };
+        assert!(!d.low() && d.uses().starts_with("World ") && d.uses().contains(" · backups "));
+        assert!(super::Disk { free: 90 * gb, ..d }.low());
+        assert!(super::Disk { free: 9 * gb, total: None, ..d }.low());
+        assert!(!super::Disk { free: 11 * gb, total: None, ..d }.low());
     }
 
     #[test]

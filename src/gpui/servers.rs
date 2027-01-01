@@ -2817,12 +2817,14 @@ impl ServersView {
                 c.child(div().flex_1().min_h_0().when(self.tab == TAB_MODS, |d| d.mx(rems(-INSET))).child(body))
             })
             .when(self.tab == TAB_OVERVIEW, |c| {
-                let players = self.control.update(cx, |ctl, cx| ctl.players_view(cx));
+                let overview = self.overview.clone();
+                let players = self.control.update(cx, |ctl, cx| ctl.players_view(&overview, cx));
                 let rcon = self.control.update(cx, |ctl, cx| ctl.rcon_notice(cx));
                 let relay = self.control.update(cx, |ctl, cx| ctl.relay_card(cx));
                 // Always there, a dash each while it is stopped: nothing under
                 // them moves as the server goes up and down.
-                let figures = self.control.update(cx, |ctl, cx| ctl.stat_cards(cx));
+                let disk = self.overview.read(cx).disk();
+                let figures = self.control.update(cx, |ctl, cx| ctl.stat_cards(disk, cx));
                 let st = self.store.read(cx);
                 let codes = tabs_for(remote, st.site_of(&s.root).is_some(), st.is_hosted(&s.root));
                 let target = match &self.target {

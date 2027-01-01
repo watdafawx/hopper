@@ -6,6 +6,8 @@ use crate::notice_slot::{Notice, Tier};
 use crate::server_state;
 use crate::store::Store;
 use crate::widgets;
+use crate::panel_tabs::players;
+use std::rc::Rc;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -1227,8 +1229,8 @@ impl ServerControl {
     }
 
     /// The Overview's cards: CPU and memory with sparklines of the last
-    /// minute or so, players and world size.
-    pub fn stat_cards(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// minute or so, TPS and disk space.
+    pub fn stat_cards(&self, disk: Option<crate::server_overview::Disk>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Ok(s)) = &self.stats else { return None };
         let theme = cx.theme();
         let live = s.running && !s.starting;
@@ -1255,7 +1257,6 @@ impl ServerControl {
             let split = s.mem.find(|c: char| c.is_ascii_alphabetic()).unwrap_or(s.mem.len());
             (s.mem[..split].trim().to_string(), s.mem[split..].trim().to_string())
         };
-        let players: Vec<String> = s.players.iter().take(5).cloned().collect();
         // The figure is the whole Java process; -Xmx only caps its heap, so
         // it's named as a limit, never as the total the figure is out of.
         let heap = self
@@ -1322,28 +1323,29 @@ impl ServerControl {
                             .child(widgets::caption("Turn on RCON in Hopper Server to see it", cx).text_xs()),
                     })
                 })
-                .child(
-                    card("card-players", IconName::Users, "Players")
-                        .child(value(
-                            if live { s.online.to_string() } else { dash() },
-                            if live { format!("/ {}", s.max) } else { String::new() },
-                        ))
-                        .child(
-                            h_flex()
-                                .gap_1()
-                                .pt_1()
-                                .flex_wrap()
-                                .children(players.into_iter().map(|p| {
-                                    div()
-                                        .px_1p5()
-                                        .rounded(crate::theme::radius_sm())
-                                        .bg(theme.foreground.opacity(0.06))
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(p)
-                                })),
-                        ),
-                )
+                .when_some(disk, |r, d| {
+                    let color = if d.low() { theme.warning } else { theme.primary };
+                    let free = crate::panel_tabs::bytes(d.free);
+                    // "312 GB" → ("312", "GB free")
+                    let (n, unit) = free.split_once(' ').unwrap_or((&free, ""));
+                    r.child(
+                        card("card-disk", IconName::HardDrive, "Disk")
+                            .child(
+                                h_flex()
+                                    .items_baseline()
+                                    .gap_1()
+                                    .child(div().text_2xl().font_weight(FontWeight::BOLD).when(d.low(), |x| x.text_color(theme.warning)).child(n.to_string()))
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child(format!("{unit} free"))),
+                            )
+                            .child(widgets::fine_print(d.uses(), cx))
+                            // How full the drive is.
+                            .children(d.total.map(|t| {
+                                div().mt_2().h(rems(0.375)).w_full().rounded_full().bg(theme.foreground.opacity(0.15)).child(
+                                    div().h_full().rounded_full().bg(color).w(relative((t - d.free) as f32 / t as f32)),
+                                )
+                            })),
+                    )
+                })
                 // Only panels that measure the world (Crafty) get the card.
                 .when(!s.world_size.is_empty(), |r| {
                     r.child(card("card-world", IconName::HardDrive, "World").child(value(s.world_size.clone(), String::new())))
@@ -1411,49 +1413,105 @@ impl ServerControl {
         .detach();
     }
 
-    /// Online players, each with a menu of moderator commands.
-    pub fn players_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The players online, each with their head and what can be done to them.
+    pub fn players_view(&self, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let Some(Ok(s)) = &self.stats else { return None };
-        if !s.running || s.players.is_empty() {
+        if !s.running || s.starting {
             return None;
         }
         let theme = cx.theme().clone();
-        let chips = s.players.iter().enumerate().map(|(i, p)| {
-            let (view, name) = (cx.entity(), p.clone());
-            Button::new(("player", i))
-                .small()
-                .outline()
-                .label(p.clone())
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| {
-                    let item = |label: &str, cmd: String| {
-                        let view = view.clone();
-                        PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| {
-                            let cmd = cmd.clone();
-                            view.update(cx, |this, cx| this.run_command(cmd, window, cx))
-                        })
-                    };
-                    menu.item(item("Kick", format!("kick {name}")))
-                        .item(item("Make operator", format!("op {name}")))
-                        .item(item("Remove operator", format!("deop {name}")))
-                        .separator()
-                        .item(item("Add to whitelist", format!("whitelist add {name}")))
-                        .item(item("Remove from whitelist", format!("whitelist remove {name}")))
-                })
+        if s.players.is_empty() {
+            return Some(div().text_sm().text_color(theme.muted_foreground).child("Nobody online").into_any_element());
+        }
+        let (online, max, players) = (s.online, s.max, s.players.clone());
+        overview.update(cx, |o, cx| o.watch(&players, cx));
+        self.store.update(cx, |st, _| {
+            for name in &players {
+                st.want_image(&players::head_url(name));
+                st.want_image(&players::head_before(name));
+            }
         });
+        let cards: Vec<AnyElement> = players.iter().enumerate().map(|(i, name)| self.player_card(i, name, overview, cx)).collect();
         Some(
             v_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(format!("Players online ({}/{})", s.online, s.max)),
-                )
-                .child(h_flex().flex_wrap().gap_2().children(chips))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Players online ({online}/{max})")))
+                .child(h_flex().flex_wrap().items_stretch().gap_3().children(cards))
                 .into_any_element(),
         )
+    }
+
+    fn player_card(&self, i: usize, name: &str, overview: &Entity<crate::server_overview::OverviewData>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let store = self.store.read(cx);
+        let head = store.image(&players::head_url(name)).or_else(|| store.image(&players::head_before(name)));
+        let head = div()
+            .size(rems(2.5))
+            .flex_none()
+            .rounded(crate::theme::radius_sm())
+            .overflow_hidden()
+            .bg(theme.muted)
+            .children(head.map(|p| img(p.to_path_buf()).size_full().rounded(crate::theme::radius_sm())));
+        let op = overview.read(cx).is_op(name);
+        let view = cx.entity();
+        // Kick and ban ask first, with a reason the player is shown.
+        let removal = |action: &'static str, label: &'static str| {
+            let (view, who) = (view.clone(), name.to_string());
+            Button::new((action, i)).small().outline().label(label).on_click(move |_, window, cx| {
+                let (view, name) = (view.clone(), who.clone());
+                let go = Rc::new(move |reason: String, window: &mut Window, cx: &mut App| {
+                    let line = format!("{action} {name} {}", reason.replace(['\n', '\r'], " "));
+                    view.update(cx, |this, cx| this.run_command(line.trim().to_string(), window, cx))
+                });
+                players::ask_removal(action, who.clone(), go, window, cx)
+            })
+        };
+        let command = {
+            let (view, overview) = (view.clone(), overview.clone());
+            Rc::new(move |line: String, window: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| this.run_command(line, window, cx));
+                overview.update(cx, |o, cx| o.players_changed(cx));
+            })
+        };
+        let rank = op.map(|op| {
+            let (command, line) = (command.clone(), format!("{} {name}", if op { "deop" } else { "op" }));
+            Button::new(("player-op", i))
+                .small()
+                .outline()
+                .label(if op { "Remove op" } else { "Make op" })
+                .on_click(move |_, window, cx| command(line.clone(), window, cx))
+        });
+        let who = name.to_string();
+        let more = Button::new(("player-more", i)).small().outline().icon(IconName::Ellipsis).tooltip("More").dropdown_menu(move |mut menu, _, _| {
+            let item = |label: &str, line: String| {
+                let command = command.clone();
+                PopupMenuItem::new(label.to_string()).on_click(move |_, window, cx| command(line.clone(), window, cx))
+            };
+            // Who is an operator isn't known on every panel: offer both then.
+            if op.is_none() {
+                menu = menu.item(item("Make operator", format!("op {who}"))).item(item("Remove operator", format!("deop {who}"))).separator();
+            }
+            menu.item(item("Add to whitelist", format!("whitelist add {who}"))).item(item("Remove from whitelist", format!("whitelist remove {who}")))
+        });
+        v_flex()
+            .w(rems(18.))
+            .max_w_full()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.foreground.opacity(0.03))
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                h_flex().gap_3().child(head).child(
+                    v_flex()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(name.to_string()))
+                        .children(op.map(|op| div().text_xs().text_color(theme.muted_foreground).child(if op { "Operator" } else { "Player" }))),
+                ),
+            )
+            .child(h_flex().flex_wrap().gap_2().child(removal("kick", "Kick")).child(removal("ban", "Ban").text_color(theme.danger)).children(rank).child(more))
+            .into_any_element()
     }
 
     /// Lists the backups (again).
