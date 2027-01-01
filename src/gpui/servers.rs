@@ -2552,7 +2552,9 @@ impl ServersView {
         let theme = cx.theme().clone();
         // The state pill: the one word for how the server is; the rest about
         // who runs it is on hover. A click shows the crash, else pings again.
-        let light = look.color(cx);
+        let (under_way, tint) = self.control.update(cx, |c, cx| c.head_line(cx)).unzip();
+        // While it starts or stops the pill has the bar's colour.
+        let light = tint.flatten().unwrap_or_else(|| look.color(cx));
         let crash_strip = crash_strip.filter(|_| look.kind == Kind::Crashed);
         let can_ping = look.kind.worth_a_ping(pstats.is_some()) && self.store.read(cx).pingable(&server);
         let ping = can_ping.then(|| {
@@ -2723,7 +2725,7 @@ impl ServersView {
                 actions: actions.into_any_element(),
                 actions_max: STEPS.len(),
                 actions_key,
-                line: crate::server_head::facts(facts, self.detail_w, cx),
+                line: under_way.unwrap_or_else(|| crate::server_head::facts(facts, self.detail_w, cx)),
                 fit_name: self.head_name.clone(),
                 fit_actions: self.head_actions.clone(),
                 view: cx.entity_id(),

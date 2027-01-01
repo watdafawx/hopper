@@ -7,7 +7,7 @@
 use crate::store::Store;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Global, Hsla};
-use hopper::hosting::progress::{Finished, ProgressKind};
+use hopper::hosting::progress::{Finished, Line, LineTone, ProgressKind};
 use hopper::panel::{PanelAction, PanelStats};
 use hopper::server::Status;
 use std::collections::HashMap;
@@ -197,6 +197,21 @@ pub fn look_of(stats: Option<&PanelStats>, pinged: Option<bool>, crashed: bool, 
         _ => None,
     };
     Look { kind, tone, label, detail }
+}
+
+/// The header's line for an action just sent, or a start or stop whose panel
+/// doesn't say how far it is. None: nothing under way.
+pub fn waiting_line(pending: Option<PanelAction>, stats: Option<&PanelStats>) -> Option<Line> {
+    let (text, tone) = match (pending, stats) {
+        (Some(PanelAction::Start), _) => ("Starting…", LineTone::Start),
+        (Some(PanelAction::Restart), _) => ("Restarting…", LineTone::Wait),
+        (Some(PanelAction::Kill), _) => ("Ending Java…", LineTone::Wait),
+        (Some(PanelAction::Stop), _) => ("Stopping…", LineTone::Wait),
+        (_, Some(s)) if s.stopping => ("Stopping…", LineTone::Wait),
+        (_, Some(s)) if s.starting => ("Starting…", LineTone::Start),
+        _ => return None,
+    };
+    Some(Line { text: text.into(), time: String::new(), tone })
 }
 
 /// The header's three power controls. None: it works now; else why not (its
@@ -424,6 +439,18 @@ pub fn follow_store(store: &gpui_kit::Entity<Store>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_shows_at_once_what_it_does() {
+        let up = PanelStats { running: true, ..Default::default() };
+        let said = |p, s: Option<&PanelStats>| waiting_line(p, s).map(|l| (l.text, l.tone));
+        assert_eq!(said(Some(PanelAction::Stop), Some(&up)), Some(("Stopping…".into(), LineTone::Wait)));
+        assert_eq!(said(Some(PanelAction::Start), None), Some(("Starting…".into(), LineTone::Start)));
+        assert_eq!(said(None, Some(&PanelStats { starting: true, ..Default::default() })), Some(("Starting…".into(), LineTone::Start)));
+        // A backup isn't a start or stop, and a running server shows its facts.
+        assert_eq!(said(Some(PanelAction::Backup), Some(&up)), None);
+        assert_eq!(said(None, Some(&up)), None);
+    }
+
     #[test]
     fn a_start_and_a_restart_are_coming_up() {
         use super::Kind;

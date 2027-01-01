@@ -788,87 +788,79 @@ impl ServerControl {
         .detach();
     }
 
-    /// Kill, Restart and Start or Stop, for a server's header: always all
-    /// three, the main one last at the far right, as an instance has Play. One
-    /// that can't act now is off and says why ([`server_state::Power`]). A
-    /// start or stop under way, or what's wrong with the panel, goes before
-    /// them.
-    pub fn controls(&self, how: Buttons, cx: &mut Context<Self>) -> AnyElement {
-        let Buttons { icons, start } = how;
+    /// Why the panel can't be asked about this server, if it can't.
+    fn cant(&self, cx: &App) -> Option<String> {
         let pname = self.panel_name(cx);
-        // One line, cut short in a narrow header (beside a mod's page); the
-        // whole of it on hover.
-        let note = |t: String| {
-            let tip: SharedString = t.clone().into();
-            div()
-                .id("server-note")
-                .min_w_0()
-                .child(widgets::caption(t, &*cx).text_xs().truncate())
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                .into_any_element()
-        };
-        let mut cant: Option<String> = None;
-        // Before the buttons. `shrinks`: it gives way in a narrow header.
-        let mut lead: Option<AnyElement> = None;
-        let mut shrinks = false;
         match (&self.listed, &self.id) {
-            _ if !self.configured(cx) => cant = Some("Set up a server panel in Settings → Servers first".into()),
-            (None, _) => {
-                cant = Some(format!("Asking {pname}…"));
-                lead = Some(note(format!("Asking {pname}…")));
-                shrinks = true;
-            }
-            (Some(Err(e)), _) => {
-                cant = Some(format!("Can't reach {pname}"));
-                lead = Some(self.unreachable(e, icons, cx));
-            }
-            (Some(Ok(_)), None) => {
-                cant = Some(format!("{pname} doesn't have this server"));
-                // The panel has no server with this folder, port or name:
-                // the way out is its settings (which panel, which address).
-                let tip: SharedString = format!("{pname} has no server with this folder, port or name. Check which panel this server uses.").into();
-                // Icon-only header: no room for the note (the tooltip says
-                // it), and a squeezed button would draw over Folder/History.
-                let button = div().flex_none().child(
-                    Button::new("panel-unmatched")
-                        .small()
-                        .outline()
-                        .icon(IconName::Settings)
-                        .when(!icons, |b| b.label("Panel settings"))
-                        .tooltip(tip)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
-                );
-                lead = Some(if icons {
-                    button.into_any_element()
-                } else {
-                    shrinks = true;
+            _ if !self.configured(cx) => Some("Set up a server panel in Settings → Servers first".into()),
+            (None, _) => Some(format!("Asking {pname}…")),
+            (Some(Err(_)), _) => Some(format!("Can't reach {pname}")),
+            (Some(Ok(_)), None) => Some(format!("{pname} doesn't have this server")),
+            // Listed once, but the polls fail now: the panel went away.
+            _ => matches!(&self.stats, Some(Err(_))).then(|| format!("Can't reach {pname}")),
+        }
+    }
+
+    /// The header's second line while there is something to say instead of
+    /// the facts: a start or stop under way (with its colour, for the state
+    /// pill), or what is wrong with the panel and the way out.
+    pub fn head_line(&self, cx: &mut Context<Self>) -> Option<(AnyElement, Option<Hsla>)> {
+        if let Some(cant) = self.cant(cx).filter(|_| self.configured(cx)) {
+            let err = match (&self.listed, &self.stats) {
+                (Some(Err(e)), _) | (_, Some(Err(e))) => Some(e.clone()),
+                _ => None,
+            };
+            let line = match (err, &self.listed) {
+                (Some(e), _) => self.unreachable(&e, cx),
+                (None, None) => widgets::caption(cant, &*cx).into_any_element(),
+                // The panel has no server with this folder, port or name: the
+                // way out is its settings (which panel, which address).
+                (None, Some(_)) => {
+                    let tip: SharedString =
+                        format!("{} has no server with this folder, port or name. Check which panel this server uses.", self.panel_name(cx)).into();
                     h_flex()
                         .min_w_0()
                         .gap_2()
-                        .child(note(format!("{pname} doesn't have this server")))
-                        .child(button)
+                        .child(div().min_w_0().truncate().text_sm().text_color(cx.theme().muted_foreground).child(cant))
+                        .child(
+                            Button::new("panel-unmatched")
+                                .xsmall()
+                                .outline()
+                                .flex_none()
+                                .icon(IconName::Settings)
+                                .label("Panel settings")
+                                .tooltip(tip)
+                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
+                        )
                         .into_any_element()
-                });
-            }
-            // Listed once, but the polls fail now: the panel went away.
-            _ => {
-                if let Some(Err(e)) = &self.stats {
-                    cant = Some(format!("Can't reach {pname}"));
-                    lead = Some(self.unreachable(e, icons, cx));
                 }
-            }
+            };
+            return Some((line, None));
         }
         let stats = self.stats.as_ref().and_then(|s| s.as_ref().ok());
-        let progress = stats.and_then(|s| s.progress.as_ref()).filter(|_| cant.is_none());
-        let busy = self.busy(cx);
-        let mut power = server_state::Power::of(stats, busy, cant);
+        let (line, p) = match stats.and_then(|s| s.progress.as_ref()) {
+            Some(p) => {
+                let quiet = stats.filter(|s| s.starting).and_then(|s| s.stuck.as_ref()).map(|r| r.headline.as_str());
+                (p.line(quiet), Some(p))
+            }
+            // Just clicked, or a panel that doesn't say how far it is.
+            None => (server_state::waiting_line(self.busy(cx), stats)?, None),
+        };
+        let color = crate::server_progress::color(line.tone, cx);
+        Some((crate::server_progress::line(line, p, cx), Some(color)))
+    }
+
+    /// Kill, Restart and Start or Stop, for a server's header: always all
+    /// three, the main one last at the far right, as an instance has Play, and
+    /// each as wide whatever the server does. One that can't act now is off
+    /// and says why ([`server_state::Power`]). What it is doing is on the
+    /// header's second line ([`Self::head_line`]).
+    pub fn controls(&self, how: Buttons, cx: &mut Context<Self>) -> AnyElement {
+        let Buttons { icons, start } = how;
+        let stats = self.stats.as_ref().and_then(|s| s.as_ref().ok());
+        let mut power = server_state::Power::of(stats, self.busy(cx), self.cant(cx));
         // The slot still says what the server last was.
         power.stops |= stats.is_none() && self.root.as_ref().is_some_and(|r| server_state::was_up(r, cx));
-        if let Some(p) = progress {
-            // A width of its own, so nothing jumps as the words change.
-            let w = if icons { 9. } else { 12. };
-            lead = Some(h_flex().w(rems(w)).flex_none().child(crate::server_progress::block("srv-progress", p, true, cx)).into_any_element());
-        }
 
         let kill_tip = "End Java now. Changes since the last save are lost.";
         let button = |id: &'static str, icon: IconName, action: PanelAction, off: &Option<String>, cx: &mut Context<Self>| {
@@ -921,11 +913,8 @@ impl ServerControl {
             if off.is_none() { widgets::glow(el, cx.theme().success, cx).w_full().into_any_element() } else { el }
         };
         h_flex()
-            .map(|r| if shrinks { r.min_w_0() } else { r.flex_none() })
+            .flex_none()
             .gap_2()
-            // The page's pill names the state; only a transition shows here.
-            .when(busy.is_some() && progress.is_none(), |r| r.child(Spinner::new().xsmall()))
-            .children(lead)
             .child(div().flex_none().child(kill))
             .child(div().flex_none().child(restart))
             .child(div().flex_none().w(rems(slot)).child(main))
@@ -1107,11 +1096,9 @@ impl ServerControl {
         self.reload(cx);
     }
 
-    /// "Can't reach <panel>": what failed, when it last answered, a Retry
-    /// and the way to the panel's settings; the rest on hover. `icons`: Retry
-    /// alone.
-    fn unreachable(&self, err: &str, icons: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// "Can't reach <panel>", a Retry and the way to the panel's settings;
+    /// what failed and when it last answered on hover.
+    fn unreachable(&self, err: &str, cx: &mut Context<Self>) -> AnyElement {
         let pname = self.panel_name(cx);
         let last = self.seen.map(|t| {
             let m = t.elapsed().as_secs() / 60;
@@ -1126,37 +1113,37 @@ impl ServerControl {
             (None, err) => err,
         };
         let tip: SharedString = format!("Can't reach {pname}. {why}").into();
-        let retry = Button::new("panel-retry")
-            .small()
-            .outline()
-            .icon(IconName::RefreshCw)
-            .on_click(cx.listener(|this, _, _, cx| this.retry(cx)));
-        if icons {
-            return retry.tooltip(tip).into_any_element();
-        }
-        let line = h_flex()
+        h_flex()
+            .id("panel-error")
+            .min_w_0()
             .gap_2()
             .child(
                 h_flex()
+                    .min_w_0()
                     .gap_1p5()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.warning)
-                    .child(gpui_kit::component::Icon::new(IconName::TriangleAlert).small())
-                    .child(format!("Can't reach {pname}")),
+                    .text_color(cx.theme().warning)
+                    .child(gpui_kit::component::Icon::new(IconName::TriangleAlert).small().flex_none())
+                    .child(div().min_w_0().truncate().child(format!("Can't reach {pname}"))),
             )
-            .child(retry.label("Retry"))
+            .child(
+                Button::new("panel-retry")
+                    .xsmall()
+                    .outline()
+                    .flex_none()
+                    .icon(IconName::RefreshCw)
+                    .label("Retry")
+                    .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
+            )
             .child(
                 Button::new("panel-settings")
-                    .small()
+                    .xsmall()
                     .ghost()
+                    .flex_none()
                     .label("Settings → Servers")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ControlEvent::SetUp))),
-            );
-        v_flex()
-            .id("panel-error")
-            .gap_1()
-            .child(line)
+            )
             .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
             .into_any_element()
     }
