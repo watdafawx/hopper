@@ -64,6 +64,18 @@ pub struct ServerSide {
     pub source: Source,
     /// The server is running right now.
     pub running: bool,
+    /// It is starting or restarting right now.
+    pub starting: bool,
+}
+
+/// What the Configs notice says about a server that reads saved settings at
+/// its next restart. Hopper Server's web panel says the same.
+pub fn server_busy_word(running: bool, starting: bool) -> Option<&'static str> {
+    if starting {
+        Some("starting")
+    } else {
+        running.then_some("running")
+    }
 }
 
 /// What is said when something would close or replace a config file whose
@@ -452,7 +464,7 @@ impl ConfigView {
     /// A file as read now: from disk, or from what the panel sent.
     fn read_state(&self, rel: &str) -> FileState {
         if self.on_panel().is_some() {
-            let text = self.remote.get(rel).cloned().unwrap_or_else(|| Err("The panel didn't send this file.".into()));
+            let text = self.remote.get(rel).cloned().unwrap_or_else(|| Err("Hopper Server didn't send this file.".into()));
             return FileState::of_text(rel, text);
         }
         FileState::load(&self.root, rel)
@@ -961,7 +973,7 @@ impl ConfigView {
             if running {
                 msg.push_str(" Most mods pick this up live; some need a restart.");
             }
-            msg.push_str(self.server_note());
+            msg.push_str(&self.server_note());
             window.push_notification(Notification::success(msg), cx);
         }
         for f in failed {
@@ -976,10 +988,10 @@ impl ConfigView {
     }
 
     /// What a server's save adds: a running server reads it on restart.
-    fn server_note(&self) -> &'static str {
-        match &self.server {
-            Some(s) if s.running => " The server is running: this applies when it restarts.",
-            _ => "",
+    fn server_note(&self) -> String {
+        match self.server.as_ref().and_then(|s| server_busy_word(s.running, s.starting)) {
+            Some(word) => format!(" The server is {word}: this applies when it restarts."),
+            None => String::new(),
         }
     }
 
@@ -1070,7 +1082,7 @@ impl ConfigView {
                     if reapplied {
                         msg.push_str(" The file had changed on the server meanwhile: your changes went onto its newer copy.");
                     }
-                    msg.push_str(this.server_note());
+                    msg.push_str(&this.server_note());
                     window.push_notification(Notification::success(msg), cx);
                 }
                 let rel = this.rel.clone();
@@ -2191,7 +2203,7 @@ const MASK: &str = "••••••";
 /// Writes a whole file on a Hopper Server, as typed in the text view, when
 /// the panel's copy is still the one it was typed on.
 fn save_text_on_panel(c: &hopper::hopperd::Client, id: &str, rel: &str, base: &str, text: &str) -> anyhow::Result<()> {
-    let now = c.configs_parse(id, &[rel.to_string()])?.remove(rel).unwrap_or_else(|| Err("The panel didn't send it.".into()));
+    let now = c.configs_parse(id, &[rel.to_string()])?.remove(rel).unwrap_or_else(|| Err("Hopper Server didn't send it.".into()));
     match now {
         Ok(t) if t == base => {}
         Ok(_) => anyhow::bail!("it changed on the server since you opened it (the server may have written it). Copy your text, then Discard to see the new file."),
@@ -2509,4 +2521,17 @@ fn watch_moved_back(store: Entity<Store>, root: PathBuf, files: Vec<(String, Vec
         });
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_busy_word;
+
+    #[test]
+    fn a_server_coming_up_says_starting_not_running() {
+        assert_eq!(server_busy_word(true, true), Some("starting"));
+        assert_eq!(server_busy_word(false, true), Some("starting"));
+        assert_eq!(server_busy_word(true, false), Some("running"));
+        assert_eq!(server_busy_word(false, false), None);
+    }
 }

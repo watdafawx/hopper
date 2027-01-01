@@ -273,14 +273,14 @@ fn delete(form: &Entity<DeleteForm>, window: &mut Window, cx: &mut App) -> bool 
                 let r = (|| -> anyhow::Result<Option<String>> {
                     match (remote, client) {
                         (Some(rm), Some(c)) => {
-                            job.detail("Asking the panel to delete it");
+                            job.detail("Asking Hopper Server to delete it");
                             let v = c.post(
                                 &hopper::hopperd::Client::server_path(&rm.id, "/remove"),
                                 // Older panels still want the name typed to confirm.
                                 serde_json::json!({ "mode": "delete", "confirm": name, "keep_world": keep, "permanent": permanent }),
                             )?;
                             if permanent && v["permanent"] != true {
-                                job.note("This panel is too old to delete for good: it moved the server to its deleted servers (kept 30 days) instead.");
+                                job.note("This Hopper Server is too old to delete for good: it moved the server to its deleted servers (kept 30 days) instead.");
                             }
                             Ok(v["kept_world"].as_str().map(str::to_string))
                         }

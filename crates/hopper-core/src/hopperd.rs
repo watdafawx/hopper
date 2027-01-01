@@ -212,7 +212,7 @@ pub fn may_manage(me: &Value) -> bool {
 /// (`verb`: "delete" or "remove"). The panel says the same when asked.
 pub fn cant_manage_text(host: &str, verb: &str) -> String {
     format!(
-        "This PC can't {verb} servers on {host}. In {host}'s panel, open Settings › Access & devices and allow this PC to manage it, or {verb} the server there."
+        "This PC can't {verb} servers on {host}. In Hopper Server on {host}, open Settings › Access & devices and allow this PC to manage it, or {verb} the server there."
     )
 }
 
@@ -1064,7 +1064,7 @@ impl Client {
     /// Starts a job with a POST and follows it to the end (see [`Client::follow`]).
     pub fn run_job(&self, path: &str, body: Value, job: &crate::jobs::Job) -> anyhow::Result<Value> {
         let v = self.post(path, body)?;
-        let id = job_id(&v).context("the panel didn't start a job")?;
+        let id = job_id(&v).context("Hopper Server didn't start a job")?;
         self.follow(&id, job)
     }
 
@@ -1356,7 +1356,7 @@ impl Client {
             let r = if f["ok"].as_bool() == Some(true) {
                 Ok(f["text"].as_str().unwrap_or("").to_string())
             } else {
-                Err(f["error"].as_str().unwrap_or("The panel couldn't read it.").to_string())
+                Err(f["error"].as_str().unwrap_or("Hopper Server couldn't read it.").to_string())
             };
             out.insert(rel.clone(), r);
         }
@@ -1380,7 +1380,7 @@ impl Client {
                     if k.is_empty() { m.to_string() } else { format!("{k}: {m}") }
                 })
                 .collect();
-            anyhow::bail!("{}", if errs.is_empty() { "The panel didn't save it.".to_string() } else { errs.join(" ") });
+            anyhow::bail!("{}", if errs.is_empty() { "Hopper Server didn't save it.".to_string() } else { errs.join(" ") });
         }
         Ok(crate::configedit::Saved { text: v["text"].as_str().unwrap_or("").to_string(), reapplied: v["reapplied"].as_bool().unwrap_or(false) })
     }
@@ -3026,7 +3026,7 @@ mod tests {
         assert!(me(json!({})));
         assert_eq!(
             cant_manage_text("rig", "delete"),
-            "This PC can't delete servers on rig. In rig's panel, open Settings › Access & devices and allow this PC to manage it, or delete the server there."
+            "This PC can't delete servers on rig. In Hopper Server on rig, open Settings › Access & devices and allow this PC to manage it, or delete the server there."
         );
     }
 

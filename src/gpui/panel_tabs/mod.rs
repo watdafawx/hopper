@@ -269,7 +269,7 @@ pub fn load_state<T>(l: &Load<T>, cx: &App) -> Option<AnyElement> {
     match l {
         Load::Waiting => Some(crate::widgets::skeleton_rows(6, rems(2.25), cx).into_any_element()),
         Load::Failed(e) => Some(
-            crate::widgets::empty_state(IconName::TriangleAlert, "The panel didn't answer", Some(e.clone().into()), cx)
+            crate::widgets::empty_state(IconName::TriangleAlert, "Hopper Server didn't answer", Some(e.clone().into()), cx)
                 .into_any_element(),
         ),
         Load::Ready(_) => None,

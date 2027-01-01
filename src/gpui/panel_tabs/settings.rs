@@ -1212,7 +1212,7 @@ impl SettingsTab {
                 match r {
                     Ok(v) => match v["result"].as_str().unwrap_or_default() {
                         "conflict" => {
-                            let at = if this.target.as_ref().is_some_and(|t| t.local.is_some()) { "" } else { " on the panel" };
+                            let at = if this.target.as_ref().is_some_and(|t| t.local.is_some()) { "" } else { " on Hopper Server" };
                             ed.error = Some(format!("It changed{at} since you opened it. Save again to overwrite it."));
                             ed.force = true;
                         }
@@ -1989,7 +1989,7 @@ impl SettingsTab {
         let theme = cx.theme().clone();
         let mut out = vec![Self::heading("Address players join by", cx).into_any_element()];
         let (Some(a), Some(router)) = (d.addr.clone(), d.router.clone()) else {
-            out.push(div().px_2().child(sentence("This panel doesn't have server addresses.", cx)).into_any_element());
+            out.push(div().px_2().child(sentence("This Hopper Server doesn't have server addresses.", cx)).into_any_element());
             return out;
         };
         let alive = self.alive();
@@ -2092,14 +2092,14 @@ impl SettingsTab {
             )
             ;
         col = if !router.enabled {
-            col.child(sentence("Server addresses are off. Turn them on in the panel's Access & devices.", cx))
+            col.child(sentence("Server addresses are off. Turn them on in Hopper Server's Access & devices.", cx))
         } else if let Some(e) = router.error {
             col.child(div().text_sm().text_color(theme.danger).child(e))
         } else if let Some(p) = router.listening {
             col.child(sentence(
                 format!(
                     "Players join on port {p}.{}",
-                    if router.domain.is_empty() { " Set a domain in the panel's Access & devices to type only names." } else { "" }
+                    if router.domain.is_empty() { " Set a domain in Hopper Server's Access & devices to type only names." } else { "" }
                 ),
                 cx,
             ))

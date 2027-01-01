@@ -8,13 +8,14 @@
   import { MASK, pendingList, discardAll, saveAll, dropEdit, shortRel } from './configs.svelte.js';
   import { say } from './toast.svelte.js';
   import { confirmIt } from './dialog.svelte.js';
+  import { busyWord } from './format.js';
 
   let { server, compact = false } = $props();
 
   const list = $derived(pendingList());
   const files = $derived([...new Set(list.map((x) => x.rel))]);
   const where = $derived(files.length === 1 ? shortRel(files[0]) : `${files.length} files`);
-  const running = $derived(['running', 'starting'].includes(server.state));
+  const busy = $derived(busyWord(server));
   let saving = $state(false);
   let review = $state(null);
 
@@ -26,7 +27,7 @@
       if (r.saved) {
         const back = r.backups.length === 1 ? ` The old copy is in ${r.backups[0]}.` : r.backups.length ? ` The old copies are in ${server.name}'s .hopper-backups.` : '';
         const re = r.reapplied.length ? ` ${r.reapplied.map(shortRel).join(', ')} had changed on the server, so your changes went onto the newer copy.` : '';
-        say(`Saved ${r.saved} setting${r.saved === 1 ? '' : 's'}.${back}${re}${running ? ' The server is running: this applies when it restarts.' : ''}`);
+        say(`Saved ${r.saved} setting${r.saved === 1 ? '' : 's'}.${back}${re}${busy ? ` The server is ${busy}: this applies when it restarts.` : ''}`);
       }
       if (r.failed.length) say(`Not saved: ${r.failed.map(shortRel).join(', ')}. The reason is on the setting.`, true);
     } catch (e) {
@@ -65,7 +66,7 @@
   <div class="ub" class:compact role="region" aria-label="Unsaved changes">
     <span class="dot acc"></span>
     <span class="what"><b>{list.length} unsaved change{list.length === 1 ? '' : 's'}</b> in <span class="mono">{where}</span></span>
-    {#if !compact}<span class="cap">{running ? 'The server is running: most mods pick changes up live.' : 'Applies on the next start.'} The old copy goes to .hopper-backups.</span>{/if}
+    {#if !compact}<span class="cap">{busy ? `The server is ${busy}: ${busy === 'starting' ? 'this applies when it restarts.' : 'most mods pick changes up live.'}` : 'Applies on the next start.'} The old copy goes to .hopper-backups.</span>{/if}
     <span class="sp"></span>
     <button class="btn ghost" disabled={saving} onclick={discard}>Discard</button>
     <button class="btn" disabled={saving} onclick={openReview}>Review</button>

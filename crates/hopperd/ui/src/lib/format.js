@@ -69,6 +69,12 @@ export const stateLabel = {
 export const stateKey = (s) =>
   s.wake_failed && (s.state === 'stopped' || s.state === 'crashed') ? 'wake_failed' : s.sleep_after_minutes && s.state === 'stopped' ? 'sleeping' : s.state;
 
+/** Coming up: a start or a restart is under way. */
+export const booting = (s) => s.state === 'starting' || !!s.progress?.restarting;
+/** What the Configs notice says about a server that reads saved settings at its next restart
+ * ('' when it isn't up), as desktop's `server_busy_word`. */
+export const busyWord = (s) => (booting(s) ? 'starting' : s.state === 'running' ? 'running' : '');
+
 /** The state pill's tooltip for a sleeping server, or one that didn't wake. */
 export function stateTip(s) {
   const k = stateKey(s);

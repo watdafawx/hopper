@@ -305,11 +305,12 @@ impl ConfigsTab {
             _ => false,
         };
         if same_place && self.root.as_ref() == Some(&root) {
-            if self.server.as_ref().is_some_and(|s| s.running != side.running) {
+            if self.server.as_ref().is_some_and(|s| (s.running, s.starting) != (side.running, side.starting)) {
                 for v in self.views.values() {
                     v.update(cx, |v, cx| {
                         if let Some(s) = v.server.as_mut() {
                             s.running = side.running;
+                            s.starting = side.starting;
                         }
                         cx.notify();
                     });
@@ -615,7 +616,7 @@ impl ConfigsTab {
                     Ok(t) => t,
                     Err(e) => {
                         use gpui_kit::component::WindowExt as _;
-                        window.push_notification(gpui_kit::component::notification::Notification::error(format!("Couldn't read the files from the panel: {}", hopper::plain_error::plain(format!("{e}")))), cx);
+                        window.push_notification(gpui_kit::component::notification::Notification::error(format!("Couldn't read the files from Hopper Server: {}", hopper::plain_error::plain(format!("{e}")))), cx);
                         return;
                     }
                 };
@@ -931,8 +932,8 @@ impl ConfigsTab {
                         .small()
                         .outline()
                         .icon(IconName::ExternalLink)
-                        .label(format!("Push {n} in the panel"))
-                        .tooltip("The panel's owner or a manager sends the server's values to players' Hopper from its Configs page")
+                        .label(format!("Push {n} in Hopper Server"))
+                        .tooltip("Hopper Server's owner or a manager sends the server's values to players' Hopper from its Configs page")
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
                 .into_any_element(),
@@ -968,7 +969,7 @@ impl Render for ConfigsTab {
         }
         // A server compares with nothing; an instance with its linked server.
         let linked = if self.server.is_some() { None } else { self.store.read(cx).server_of(&root).cloned() };
-        let running = self.server.as_ref().is_some_and(|s| s.running);
+        let busy = self.server.as_ref().and_then(|s| crate::config_view::server_busy_word(s.running, s.starting));
 
         // How far the toolbar has given way to a narrow page (BAR_FIT_MAX).
         let lv = self.bar_fit.level();
@@ -1117,7 +1118,7 @@ impl Render for ConfigsTab {
         let list_w = list_width(widgets::page_room_px().map(|px| px / f32::from(window.rem_size())));
         v_flex()
             .size_full()
-            .when(running, |d| {
+            .when_some(busy, |d, word| {
                 d.child(
                     h_flex()
                         .mx_6()
@@ -1130,7 +1131,7 @@ impl Render for ConfigsTab {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(Icon::new(IconName::Info).small().flex_none())
-                        .child("The server is running. Settings you save here apply when it restarts."),
+                        .child(format!("The server is {word}. Settings you save here apply when it restarts.")),
                 )
             })
             .children(self.players_line(&root, cx))

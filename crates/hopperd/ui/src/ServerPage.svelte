@@ -10,7 +10,7 @@
   import { live, history, follow, unfollow } from './lib/live.svelte.js';
   import { enter, leave, followOn, unfollowOn } from './lib/panels.svelte.js';
   import { api, post, here } from './lib/api.js';
-  import { bytes, uptime, xmx, stateText, stateKey, stateTip, bootLeft, memTitle, loaderText } from './lib/format.js';
+  import { bytes, uptime, xmx, stateText, stateKey, stateTip, bootLeft, memTitle, loaderText, booting } from './lib/format.js';
   import { say } from './lib/toast.svelte.js';
   import { copyText } from './lib/browse.js';
   import { plural } from './lib/worlds.js';
@@ -419,7 +419,7 @@
   <CrashStrip server={s} bind:has={hasCrash} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} />
   <StuckStrip server={s} hidden={tab === 'logs'} seeWhy={(rel) => nav('logs', rel)} openMemory={() => nav('settings', 'java')} />
   <ModsNotices server={s} openMods={(chip) => ((modsShared.want = chip), nav('mods'))} />
-  {#if s.changed_since_start && !restartHidden}
+  {#if s.changed_since_start && !restartHidden && !booting(s)}
     <Notice id="srv-restart" tier="choice" icon={RotateCw} title="Restart the server to apply the changes" primary={session.role === 'viewer' ? null : restartBtn} details={restartList} onclose={() => (restartHidden = true)} />
   {/if}
 

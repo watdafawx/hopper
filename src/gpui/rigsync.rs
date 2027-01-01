@@ -1360,6 +1360,10 @@ impl SyncPanel {
         ) {
             return None;
         }
+        // Coming up, whoever asked for it: it loads the changes, or shows this again once it runs.
+        if crate::server_state::look(self.store.read(cx), r, cx).kind.booting() {
+            return None;
+        }
         let store = self.store.read(cx);
         let changed = control.stats_of(r).or_else(|| store.panel_stats(r)).and_then(|s| s.changed) == Some(true);
         (changed || store.live_sync(r).is_some()).then(|| control.configured(cx) && control.ready())

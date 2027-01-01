@@ -10,7 +10,7 @@ export function serverLook(state, other = '') {
   const o = (other || '').trim();
   switch (state.kind) {
     case 'in-sync':
-      return look('server', 'good', 'check', o ? `In sync with ${o}` : 'In sync', 'In sync');
+      return look('server', 'good', 'check', o ? `Mods in sync with ${o}` : 'Mods in sync', 'Mods in sync');
     case 'differ': {
       const n = state.mods || 0;
       return look('server', 'warn', 'differ', n === 1 ? '1 mod differs' : `${n} mods differ`, n === 1 ? '1 differs' : `${n} differ`);

@@ -1147,7 +1147,7 @@ impl BackupsTab {
                 let text = if on.is_empty() {
                     if d.places.is_empty() {
                         if d.can_edit_places {
-                            "Copies off-site: no places to copy to yet. Add one in the panel's Access & devices.".to_string()
+                            "Copies off-site: no places to copy to yet. Add one in Hopper Server's Access & devices.".to_string()
                         } else {
                             "Copies off-site: no places to copy to yet.".to_string()
                         }

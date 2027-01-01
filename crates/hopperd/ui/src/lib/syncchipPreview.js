@@ -6,7 +6,7 @@ const act = (label, primary = false) => ({ label, primary, run() {} });
 const S = (state, other, title, line, actions, progress) => ({ look: serverLook(state, other), title, line, actions, progress });
 
 const ONE = {
-  's-in-sync': () => [S({ kind: 'in-sync' }, 'Skyblock Crew Pack', 'In sync with Skyblock Crew Pack', 'The mods match.', [act('Check again')])],
+  's-in-sync': () => [S({ kind: 'in-sync' }, 'Skyblock Crew Pack', 'Mods in sync with Skyblock Crew Pack', 'The mods match.', [act('Check again')])],
   's-differ': () => [S({ kind: 'differ', mods: 3 }, 'Skyblock Crew Pack', '3 mods differ from Skyblock Crew Pack', "Sync makes the server's mods match this instance.", [act('Sync to server', true), act('Check again')])],
   's-comparing': () => [S({ kind: 'comparing' }, 'Skyblock Crew Pack', 'Comparing with Skyblock Crew Pack', 'This takes a moment.', [], 0.4)],
   's-pushing': () => [S({ kind: 'working', work: 'pushing' }, 'Skyblock Crew Pack', 'Pushing to Skyblock Crew Pack', 'Sending the changed mods.', [], 0.55)],

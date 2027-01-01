@@ -77,7 +77,7 @@ export function needsChip(notices, key, body = null, pillSaysCrash = false) {
   const list = body ? ordered(notices) : docked(notices).filter((n) => !(pillSaysCrash && n.run === 'crashed'));
   const look = attentionLook(list.map((n) => n.tier), list[0]?.title || '');
   if (!look) return null;
-  if (!body) return { id: `needs:${key}`, look, title: '', line: '', actions: [], onclick: () => flash(key, list[0].id) };
+  if (!body) return { id: `needs:${key}`, look, title: '', line: '', actions: [], onclick: list[0].away || (() => flash(key, list[0].id)) };
   return { id: `needs:${key}`, look, title: '', line: '', actions: [], body, wide: true, autoOpen: list.filter((n) => n.tier === 'stop').map((n) => n.id) };
 }
 

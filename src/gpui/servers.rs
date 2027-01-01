@@ -1272,6 +1272,12 @@ const TAB_CONFIGS: usize = 10;
 const TAB_WORLDS: usize = 11;
 const TAB_DATAPACKS: usize = 12;
 
+/// Whether a server page's notice has a strip on `tab`. The client-only one
+/// only where mods are the subject; elsewhere the header chip is enough.
+fn docks_on(tab: usize, notice: &str) -> bool {
+    notice != "client-on" || matches!(tab, TAB_MODS | TAB_SYNC)
+}
+
 /// Every tab, in the order both pages show them.
 const TABS: [usize; 13] = [
     TAB_OVERVIEW,
@@ -2411,7 +2417,17 @@ impl ServersView {
             let crash = notices.iter().position(|n| n.id == "srv-crash");
             let said = server_state::look(self.store.read(cx), &s.root, cx).kind == Kind::Crashed;
             let crash_notice = crash.filter(|_| said).map(|i| notices.remove(i));
-            chips.extend(crate::notice_slot::chip(&dock_key, &notices));
+            let first = crate::notice_slot::order(&notices.iter().map(|n| (n.tier, n.since)).collect::<Vec<_>>()).first().map(|&i| notices[i].id.clone());
+            let mut chip = crate::notice_slot::chip(&dock_key, &notices);
+            // Its strip isn't on this tab: a click goes to Mods, where it is.
+            if let Some(c) = chip.as_mut().filter(|_| first.is_some_and(|id| !docks_on(self.tab, &id))) {
+                let view = cx.entity().downgrade();
+                c.on_click = Some(std::rc::Rc::new(move |_, cx| {
+                    view.update(cx, |this, cx| this.set_tab(TAB_MODS, cx)).ok();
+                }));
+            }
+            chips.extend(chip);
+            notices.retain(|n| docks_on(self.tab, &n.id));
             crash_strip = crash_notice.is_some().then(|| dock_key.clone());
             dock = crate::notice_slot::dock(&dock_key, crash_notice.into_iter().chain(notices).collect(), window, cx);
         }
@@ -2736,10 +2752,10 @@ impl ServersView {
                 format!(
                     "{} · {}",
                     match v {
-                        "LAN" => "The panel is on your network",
-                        "Tailscale" => "The panel is reached over Tailscale",
-                        "Local" => "The panel is on this PC",
-                        _ => "The panel is reached over the internet",
+                        "LAN" => "Hopper Server is on your network",
+                        "Tailscale" => "Hopper Server is reached over Tailscale",
+                        "Local" => "Hopper Server is on this PC",
+                        _ => "Hopper Server is reached over the internet",
                     },
                     if tls { "encrypted" } else { "not encrypted (http)" }
                 )
@@ -3066,7 +3082,8 @@ impl ServersView {
                 let body: AnyElement = match source {
                     Some(source) => {
                         let root = s.root.clone();
-                        self.configs.update(cx, |v, cx| v.show_server(root, crate::config_view::ServerSide { source, running }, cx));
+                        let starting = crate::server_state::look(self.store.read(cx), &root, cx).kind.booting();
+                        self.configs.update(cx, |v, cx| v.show_server(root, crate::config_view::ServerSide { source, running, starting }, cx));
                         crate::library::cached(self.configs.clone())
                     }
                     None => match &self.target {
@@ -3452,7 +3469,7 @@ impl Render for ServersView {
 #[cfg(test)]
 mod tests {
     // Named, not `super::*`: that would bring GPUI's `test` macro in over the std one.
-    use super::{PAGE_STEPS, ROW_STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, keeps, loader_note, state_tip, tab_name, tabs_for};
+    use super::{PAGE_STEPS, ROW_STEPS, Step, TABS, TAB_CONSOLE, TAB_LOGS, TAB_MODS, TAB_OVERVIEW, TAB_SCHEDULE, TAB_SETTINGS, TAB_SYNC, TAB_WORLDS, docks_on, keeps, loader_note, state_tip, tab_name, tabs_for};
 
     #[test]
     fn tabs_keep_one_order_whatever_the_server_can_do() {
@@ -3491,6 +3508,17 @@ mod tests {
         // the big header never drops it keeps.
         assert!(keeps(PAGE_STEPS, 2, Step::HistoryWord) && !keeps(PAGE_STEPS, 2, Step::OpenWord));
         assert!(keeps(PAGE_STEPS, 99, Step::Address));
+    }
+
+    #[test]
+    fn the_client_only_strip_is_for_mods_and_sync() {
+        for tab in [TAB_MODS, TAB_SYNC] {
+            assert!(docks_on(tab, "client-on"));
+        }
+        for tab in [TAB_OVERVIEW, TAB_CONSOLE, TAB_SETTINGS] {
+            assert!(!docks_on(tab, "client-on"));
+            assert!(docks_on(tab, "srv-restart"));
+        }
     }
 
     #[test]

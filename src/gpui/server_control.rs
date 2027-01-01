@@ -997,7 +997,7 @@ impl ServerControl {
                     .when(remove.is_some() || gone.is_some(), |m| m.separator())
                     .when_some(remove, |m, remote| {
                         let (store, name) = (store.clone(), name.clone());
-                        m.item(PopupMenuItem::new("Remove from panel…").icon(IconName::EyeOff).disabled(up).on_click(move |_, window, cx| {
+                        m.item(PopupMenuItem::new("Remove from Hopper Server…").icon(IconName::EyeOff).disabled(up).on_click(move |_, window, cx| {
                             if let Ok(t) = crate::panel_tabs::Target::new(remote.clone()) {
                                 crate::panel_tabs::copy_remove::ask_remove(t, store.clone(), name.clone(), window, cx)
                             }
@@ -2044,7 +2044,7 @@ impl ServerControl {
             Some(Err(_)) if !no_mod && mods.is_some() => div().into_any_element(),
             Some(Err(e)) => div().text_sm().text_color(theme.danger).child(e.clone()).into_any_element(),
             Some(Ok(sets)) if sets.is_empty() => {
-                widgets::caption("No backups are set up for this server in the panel.", cx).into_any_element()
+                widgets::caption(format!("No backups are set up for this server in {}.", self.panel_name(cx)), cx).into_any_element()
             }
             Some(Ok(sets)) => v_flex()
                 .gap_4()
@@ -2232,7 +2232,7 @@ impl ServerControl {
             .as_ref()
             .is_some_and(|(_, p)| matches!(p.name(), "Hopper" | "Hopper Server"))
             .then(|| self.share_log(cx));
-        let live = if self.hosted(cx) { "The latest lines, live." } else { "The panel's latest lines, live." };
+        let live = if self.hosted(cx) { "The latest lines, live.".to_string() } else { format!("{}'s latest lines, live.", self.panel_name(cx)) };
         let full = self.console_full;
         v_flex()
             .flex_1()
@@ -2251,7 +2251,7 @@ impl ServerControl {
                                 .on_click(cx.listener(|this, ix: &usize, _, cx| this.set_console_full(*ix == 1, cx))),
                         )
                         .child(widgets::caption(
-                            if full { "This run's latest.log from the start, read every few seconds." } else { live },
+                            if full { "This run's latest.log from the start, read every few seconds.".to_string() } else { live },
                             cx,
                         ))
                         .child(div().flex_1())
@@ -2505,7 +2505,7 @@ impl ServerControl {
                 match r {
                     Ok(()) => {
                         this.options = Some(Ok(Some(new)));
-                        window.push_notification(Notification::success("Saved to the panel."), cx);
+                        window.push_notification(Notification::success(format!("Saved to {}.", this.panel_name(cx))), cx);
                     }
                     Err(e) => window.push_notification(Notification::error(hopper::plain_error::plain(e)), cx),
                 }
@@ -2548,7 +2548,7 @@ impl ServerControl {
                             .child(
                                 Field::new()
                                     .label("After a crash")
-                                    .description("The panel notices a crash and starts the server again.")
+                                    .description(format!("{panel} notices a crash and starts the server again."))
                                     .child(
                                         Switch::new("panel-crash")
                                             .label("Start it again")
@@ -2579,7 +2579,7 @@ impl ServerControl {
                             .child(
                                 Field::new()
                                     .label("Stop command")
-                                    .description("What the panel types in the console to stop the server.")
+                                    .description(format!("What {panel} types in the console to stop the server."))
                                     .child(div().w_48().child(Input::new(&self.stop_input).small())),
                             )
                             .child(
@@ -2595,7 +2595,7 @@ impl ServerControl {
                                 f.child(
                                     Field::new()
                                         .label("Launch command")
-                                        .description("How the panel starts the server. Change it in the panel.")
+                                        .description(format!("How {panel} starts the server. Change it in {panel}."))
                                         .child(
                                             div()
                                                 .text_xs()
