@@ -7,7 +7,7 @@
 use crate::store::Store;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{App, Global, Hsla};
-use hopper::hosting::progress::{Finished, ProgressKind};
+use hopper::hosting::progress::{Finished, Line, LineTone, ProgressKind};
 use hopper::panel::{PanelAction, PanelStats};
 use hopper::server::Status;
 use std::collections::HashMap;
@@ -143,12 +143,13 @@ impl Look {
         }
     }
 
-    /// The header's pill, with its detail.
-    pub fn full(&self) -> String {
-        match &self.detail {
-            _ if self.kind == Kind::Unknown => "Checking".into(),
-            Some(d) => format!("{} · {d}", self.label),
-            None => self.label.clone(),
+    /// The header's pill. How far a start is and how long it has been up
+    /// are on the header's second line.
+    pub fn word(&self) -> String {
+        match self.kind {
+            Kind::Unknown => "Checking".into(),
+            k if k.booting() => k.label().into(),
+            _ => self.label.clone(),
         }
     }
 }
@@ -196,6 +197,21 @@ pub fn look_of(stats: Option<&PanelStats>, pinged: Option<bool>, crashed: bool, 
         _ => None,
     };
     Look { kind, tone, label, detail }
+}
+
+/// The header's line for an action just sent, or a start or stop whose panel
+/// doesn't say how far it is. None: nothing under way.
+pub fn waiting_line(pending: Option<PanelAction>, stats: Option<&PanelStats>) -> Option<Line> {
+    let (text, tone) = match (pending, stats) {
+        (Some(PanelAction::Start), _) => ("Starting…", LineTone::Start),
+        (Some(PanelAction::Restart), _) => ("Restarting…", LineTone::Wait),
+        (Some(PanelAction::Kill), _) => ("Ending Java…", LineTone::Wait),
+        (Some(PanelAction::Stop), _) => ("Stopping…", LineTone::Wait),
+        (_, Some(s)) if s.stopping => ("Stopping…", LineTone::Wait),
+        (_, Some(s)) if s.starting => ("Starting…", LineTone::Start),
+        _ => return None,
+    };
+    Some(Line { text: text.into(), time: String::new(), tone })
 }
 
 /// The header's three power controls. None: it works now; else why not (its
@@ -424,6 +440,18 @@ pub fn follow_store(store: &gpui_kit::Entity<Store>, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_click_shows_at_once_what_it_does() {
+        let up = PanelStats { running: true, ..Default::default() };
+        let said = |p, s: Option<&PanelStats>| waiting_line(p, s).map(|l| (l.text, l.tone));
+        assert_eq!(said(Some(PanelAction::Stop), Some(&up)), Some(("Stopping…".into(), LineTone::Wait)));
+        assert_eq!(said(Some(PanelAction::Start), None), Some(("Starting…".into(), LineTone::Start)));
+        assert_eq!(said(None, Some(&PanelStats { starting: true, ..Default::default() })), Some(("Starting…".into(), LineTone::Start)));
+        // A backup isn't a start or stop, and a running server shows its facts.
+        assert_eq!(said(Some(PanelAction::Backup), Some(&up)), None);
+        assert_eq!(said(None, Some(&up)), None);
+    }
+
+    #[test]
     fn a_start_and_a_restart_are_coming_up() {
         use super::Kind;
         assert!(Kind::Starting.booting() && Kind::Restarting.booting());
@@ -467,7 +495,7 @@ mod tests {
         assert_eq!(k(Some(false), false), Kind::Offline);
         assert_eq!(k(Some(false), true), Kind::Crashed);
         assert_eq!(k(None, false), Kind::Unknown);
-        assert_eq!(look_of(None, None, false, None, false).full(), "Checking");
+        assert_eq!(look_of(None, None, false, None, false).word(), "Checking");
     }
 
     #[test]
@@ -523,10 +551,10 @@ mod tests {
     fn details_stay_out_of_the_word() {
         let up = st(|s| (s.running, s.started) = (true, "up 2h 10m".into()));
         let l = look_of(Some(&up), None, false, None, false);
-        assert_eq!((l.label.as_str(), l.full().as_str()), ("Running", "Running · 2h 10m"));
+        assert_eq!((l.word().as_str(), l.detail.as_deref()), ("Running", Some("2h 10m")));
         let asleep = st(|s| (s.sleep_minutes, s.wakes_on_join) = (10, true));
-        assert_eq!(look_of(Some(&asleep), None, false, None, false).full(), "Sleeping · wakes on join");
-        assert_eq!(look_of(Some(&up), None, false, None, true).full(), "Unreachable");
+        assert_eq!(look_of(Some(&asleep), None, false, None, false).detail.as_deref(), Some("wakes on join"));
+        assert_eq!(look_of(Some(&up), None, false, None, true).word(), "Unreachable");
         assert_eq!(look_of(Some(&up), None, false, Some(PanelAction::Backup), false).label, "Backing up");
     }
 

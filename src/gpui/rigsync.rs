@@ -2446,7 +2446,9 @@ impl SyncPanel {
                             )
                         },
                     );
+        // The page has no padding above, so its divider meets the header.
         v_flex()
+            .pt_4()
             .gap_2()
             .child(self.head_fit.wrap("sync-head-fit", row, HEAD_FIT_MAX, key, cx.entity_id()))
     }

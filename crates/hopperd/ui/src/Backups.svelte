@@ -502,26 +502,32 @@
               <div class="b row-hover" class:row-sel={bsel.many && bsel.has(b.name)} role="button" tabindex="0" aria-expanded={open} aria-pressed={bsel.many ? bsel.has(b.name) : undefined} data-sel-key={b.name} onclick={(e) => !e.target.closest('button, a') && cardClick(b, e)} onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), browse(b))}>
                 {#if open}<ChevronDown size={15} class="chev" />{:else}<ChevronRight size={15} class="chev" />{/if}
                 <div class="nmw">
-                  <div class="ell nm">{title(b)}{#if isZip(b)} <span class="chip" title="Made by an older Hopper Server: a full zip">zip</span>{/if}</div>
-                  <div class="tiny muted ell">{#if warn}<span class="waits">{warningLine(b.warnings)}</span> · {/if}<span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
+                  <div class="ttl">
+                    <span class="ell nm">{title(b)}</span>
+                    {#if isZip(b)}<span class="chip" title="Made by an older Hopper Server: a full zip">zip</span>{/if}
+                    {#if warn}
+                      <span class="chip wait" title={b.warnings.join('\n')}><AlertTriangle size={11} />Warning</span>
+                    {/if}
+                    {#if b.pinned}
+                      <span class="chip acc" title="Pinned: never pruned or deleted until unpinned"><Pin size={11} />Pinned</span>
+                    {/if}
+                    {#if c}
+                      <span class="chip" class:ok={c.done === c.of} class:wait={c.done < c.of && !c.failing} class:bad={c.failing} title={c.names}>
+                        {#if c.done === c.of}<Check size={11} />{c.of === 1 ? 'Copied' : `${c.of} copies`}{:else if c.failing}<AlertTriangle size={11} />{c.done} of {c.of}{:else}<RefreshCw size={11} />{c.done} of {c.of}{/if}
+                      </span>
+                    {/if}
+                    <span class="chip" class:acc={!auto} title={b.kind === 'scheduled' ? 'Made on the schedule; the keep rules thin these out' : b.kind === 'safety' ? 'Made before a reset, restore or update; stays until you delete it' : 'Yours; stays until you delete it'}>{auto ? 'auto' : 'manual'}</span>
+                  </div>
+                  <div class="tiny muted"><span title={fullDate(b.at)}>{whenLabel(b.at)}</span> · {b.scope === 'full' ? 'Everything' : 'Worlds'}{b.files ? ` · ${plural(b.files, 'file')}` : ''} · {bytes(b.size)}{isZip(b) ? '' : b.added ? ` · ${bytes(b.added)} new` : ' · nothing new'}</div>
+                  {#if warn}<div class="tiny waits">{warningLine(b.warnings)}</div>{/if}
                 </div>
-                {#if warn}
-                  <span class="chip wait" title={b.warnings.join('\n')}><AlertTriangle size={11} />Warning</span>
-                {/if}
-                {#if b.pinned}
-                  <span class="chip acc" title="Pinned: never pruned or deleted until unpinned"><Pin size={11} />Pinned</span>
-                {/if}
-                {#if c}
-                  <span class="chip" class:ok={c.done === c.of} class:wait={c.done < c.of && !c.failing} class:bad={c.failing} title={c.names}>
-                    {#if c.done === c.of}<Check size={11} />{c.of === 1 ? 'Copied' : `${c.of} copies`}{:else if c.failing}<AlertTriangle size={11} />{c.done} of {c.of}{:else}<RefreshCw size={11} />{c.done} of {c.of}{/if}
-                  </span>
-                {/if}
-                <span class="chip" class:acc={!auto} title={b.kind === 'scheduled' ? 'Made on the schedule; the keep rules thin these out' : b.kind === 'safety' ? 'Made before a reset, restore or update; stays until you delete it' : 'Yours; stays until you delete it'}>{auto ? 'auto' : 'manual'}</span>
-                <button class="btn sm icon ghost" class:pinned={b.pinned} title={b.pinned ? 'Unpin this backup' : 'Pin (protect from pruning & deletion)'} disabled={viewOnly || !!busy} onclick={() => togglePin(b)}><Pin size={13} /></button>
-                <button class="btn sm icon ghost" title="Verify backup integrity" disabled={!!busy} onclick={() => verifyBackup(b)}><ShieldCheck size={13} /></button>
-                <button class="btn sm icon ghost" title="Download as a zip" onclick={() => download(`/api/v1${base}/backups/${encodeURIComponent(b.name)}/download`)}><Download size={13} /></button>
-                <button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Put the server back to how it was then'} onclick={() => restore(b)}><Undo2 size={13} />Restore</button>
-                <button class="btn sm icon ghost" title={b.pinned ? 'Unpin first to delete' : 'Delete this backup'} disabled={viewOnly || !!busy || b.pinned} onclick={() => remove(b)}><Trash2 size={13} /></button>
+                <div class="acts">
+                  <button class="btn sm icon ghost" class:pinned={b.pinned} title={b.pinned ? 'Unpin this backup' : 'Pin (protect from pruning & deletion)'} disabled={viewOnly || !!busy} onclick={() => togglePin(b)}><Pin size={13} /></button>
+                  <button class="btn sm icon ghost" title="Verify backup integrity" disabled={!!busy} onclick={() => verifyBackup(b)}><ShieldCheck size={13} /></button>
+                  <button class="btn sm icon ghost" title="Download as a zip" onclick={() => download(`/api/v1${base}/backups/${encodeURIComponent(b.name)}/download`)}><Download size={13} /></button>
+                  <button class="btn sm" disabled={viewOnly || alive || !!busy} title={alive ? 'Stop the server first' : 'Put the server back to how it was then'} onclick={() => restore(b)}><Undo2 size={13} />Restore</button>
+                  <button class="btn sm icon ghost" title={b.pinned ? 'Unpin first to delete' : 'Delete this backup'} disabled={viewOnly || !!busy || b.pinned} onclick={() => remove(b)}><Trash2 size={13} /></button>
+                </div>
               </div>
               {#if open}
                 {@const sc = since[b.name]}
@@ -761,6 +767,11 @@
   /* The shared loading row, at a backup card's height. */
   .skel { height: 56px; padding: 0 12px; margin-bottom: 8px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
   .nmw { flex: 1 1 9rem; min-width: 0; }
+  /* Its date, files and size wrap before they are cut; the buttons drop under
+     the name once it gets narrower than this. */
+  .bk .nmw { flex-basis: 15rem; overflow-wrap: anywhere; }
+  .ttl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-bottom: 2px; }
+  .acts { display: flex; align-items: center; gap: 4px; flex: none; margin-left: auto; }
   .ell { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .pad { padding: 10px 0; }
   .grow { flex: 1; }

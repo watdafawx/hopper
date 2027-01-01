@@ -74,7 +74,7 @@ pub struct Report {
 }
 
 /// A report's row line, context and card sureness, worked out once.
-type Verdicts = (String, Option<String>, Option<(hopper::crashdetect::Sureness, usize)>);
+pub(crate) type Verdicts = (String, Option<String>, Option<(hopper::crashdetect::Sureness, usize)>);
 
 /// What a game's or server's crash list holds; each view keeps one.
 pub struct CrashList {
@@ -351,6 +351,17 @@ fn roles(list: &[Report]) -> Vec<Role> {
     let items: Vec<hopper::crashgroup::Item> =
         list.iter().map(|r| hopper::crashgroup::Item { modified: r.modified, follow_up: r.follow_up, verdict: r.verdict.as_deref() }).collect();
     hopper::crashgroup::group(&items)
+}
+
+/// The newest `n` crashes of the server in `root`, for its Overview: reports
+/// that only follow from an earlier one are left out. `known` as for
+/// [`list_reports`]: the first call only lists them.
+pub(crate) fn newest(root: &Path, known: HashMap<(String, i64), Verdicts>, n: usize) -> Result<(Vec<Report>, HashMap<(String, i64), Verdicts>), String> {
+    let (mut list, known) = list_reports(root, known, true)?;
+    list.sort_by_key(|r| std::cmp::Reverse(r.modified));
+    list.retain(|r| !r.follow_up);
+    list.truncate(n);
+    Ok((list, known))
 }
 
 /// The crash reports of a game or server, newest first, the newest few with
@@ -855,14 +866,17 @@ pub fn split<V: Host>(this: &mut V, card: AnyElement, report: Option<AnyElement>
     h_flex()
         .flex_1()
         .min_h_0()
-        .items_start()
+        // Stretched, not `h_full`: on the Servers page the height above is
+        // only a least one, a share of it is unknown, and the card grew past
+        // the page with no way to scroll it.
+        .items_stretch()
         .gap_4()
         .child(side)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .h_full()
+                .min_h_0()
                 .gap_3()
                 .child(
                     div()
@@ -1361,13 +1375,31 @@ pub fn card_head(title: impl Into<SharedString>, when: i64, times: Option<(usize
 fn sure_chip(s: hopper::crashdetect::Sureness, n: usize, cx: &App) -> AnyElement {
     use hopper::crashdetect::Sureness;
     let theme = cx.theme();
-    let (word, color) = match s {
-        Sureness::Sure => ("Sure".to_string(), theme.success),
-        Sureness::Narrowed if n <= 1 => ("Most likely".to_string(), theme.warning),
-        Sureness::Narrowed => (format!("One of {n}"), theme.warning),
-        Sureness::Unsure => ("Not sure".to_string(), theme.muted_foreground),
+    let color = match s {
+        Sureness::Sure => theme.success,
+        Sureness::Narrowed => theme.warning,
+        Sureness::Unsure => theme.muted_foreground,
     };
-    widgets::chip(color).child(word).into_any_element()
+    widgets::chip(color).child(sure_word(s, n)).into_any_element()
+}
+
+fn sure_word(s: hopper::crashdetect::Sureness, n: usize) -> String {
+    use hopper::crashdetect::Sureness;
+    match s {
+        Sureness::Sure => "Sure".to_string(),
+        Sureness::Narrowed if n <= 1 => "Most likely".to_string(),
+        Sureness::Narrowed => format!("One of {n}"),
+        Sureness::Unsure => "Not sure".to_string(),
+    }
+}
+
+/// How sure Hopper is of a report's cause, in the words of its list chip.
+pub fn sure_text(r: &Report) -> Option<String> {
+    let verdict = r.verdict.as_deref()?;
+    match r.sure {
+        Some((s, n)) => Some(sure_word(s, n)),
+        None => hopper::crashgroup::row_verdict(verdict).certainty.map(|c| c.word().to_string()),
+    }
 }
 
 /// How sure Hopper is of a list row's cause (a Hopper Server's list).

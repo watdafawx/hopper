@@ -249,6 +249,31 @@ impl Progress {
         }
     }
 
+    /// The line under a server's name while it starts or stops. `quiet`: the
+    /// headline of its stuck report, while its start looks stuck. Hopper
+    /// Server's web panel words it the same (`progressLine` in
+    /// `ui/src/lib/format.js`).
+    pub fn line(&self, quiet: Option<&str>) -> Line {
+        let (text, time, tone) = if self.stuck {
+            let time = self.ends_in_secs.map_or(self.short.clone(), |s| format!("Hopper ends Java in {}", exact_time(s)));
+            ("Nothing has happened for a while".to_string(), time, LineTone::Bad)
+        } else if self.kind == ProgressKind::Stop {
+            (self.label.clone(), format!("{} so far", exact_time(self.elapsed_secs)), LineTone::Wait)
+        } else if let Some(q) = quiet {
+            let time = q.split("no progress for ").nth(1).and_then(|r| r.split([',', ')']).next());
+            (self.label.clone(), time.map_or("no progress".into(), |t| format!("no progress for {t}")), LineTone::Wait)
+        } else if self.slow {
+            (self.label.clone(), "taking longer than usual".into(), LineTone::Wait)
+        } else {
+            let time = match self.left_secs {
+                Some(l) => format!("about {} left", super::boot::short_time(l)),
+                None => format!("{} so far", exact_time(self.elapsed_secs)),
+            };
+            (self.label.clone(), time, LineTone::Start)
+        };
+        Line { text, time, tone }
+    }
+
     /// The steps for a tooltip, one a line.
     pub fn steps_text(&self) -> String {
         self.steps
@@ -264,6 +289,25 @@ impl Progress {
             .collect::<Vec<_>>()
             .join("\n")
     }
+}
+
+/// What a start or stop says under the server's name ([`Progress::line`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub text: String,
+    pub time: String,
+    pub tone: LineTone,
+}
+
+/// The colour of a [`Line`]'s bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineTone {
+    /// A start that goes as it should.
+    Start,
+    /// A stop, or a start that is slow or stuck.
+    Wait,
+    /// A stop that has gone quiet.
+    Bad,
 }
 
 /// A start or stop that just ended, for the "Started in 1m 32s" toast.
@@ -362,6 +406,29 @@ mod tests {
         assert_eq!(s.pill(), "Not stopping");
         assert_eq!(s.ends_in_secs, Some(75));
         assert_eq!(s.detail, "Nothing in the console for 45s · Hopper ends it in 1m 15s");
+    }
+
+    #[test]
+    fn one_line_for_every_state() {
+        let said = |p: &Progress, quiet: Option<&str>| {
+            let l = p.line(quiet);
+            (l.text, l.time, l.tone)
+        };
+        let want = |a: &str, b: &str, t: LineTone| (a.to_string(), b.to_string(), t);
+        let start = Progress { label: "Loading 212 mods".into(), elapsed_secs: 32, ..Default::default() };
+        assert_eq!(said(&start, None), want("Loading 212 mods", "32s so far", LineTone::Start));
+        let known = Progress { left_secs: Some(200), usual_secs: Some(230), ..start.clone() };
+        assert_eq!(said(&known, None), want("Loading 212 mods", "about 3m 20s left", LineTone::Start));
+        let slow = Progress { slow: true, ..known.clone() };
+        assert_eq!(said(&slow, None), want("Loading 212 mods", "taking longer than usual", LineTone::Wait));
+        let quiet = "survival looks stuck while loading mods (no progress for 4 min, CPU idle)";
+        assert_eq!(said(&slow, Some(quiet)), want("Loading 212 mods", "no progress for 4 min", LineTone::Wait));
+        let stop = Progress { kind: ProgressKind::Stop, label: "Saving players".into(), elapsed_secs: 4, ..Default::default() };
+        assert_eq!(said(&stop, None), want("Saving players", "4s so far", LineTone::Wait));
+        let hung = Progress { stuck: true, short: "Quiet for 45s".into(), ..stop };
+        assert_eq!(said(&hung, None), want("Nothing has happened for a while", "Quiet for 45s", LineTone::Bad));
+        let ends = Progress { ends_in_secs: Some(75), ..hung };
+        assert_eq!(said(&ends, None).1, "Hopper ends Java in 1m 15s");
     }
 
     #[test]
